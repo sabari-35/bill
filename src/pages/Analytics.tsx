@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { Link } from 'react-router-dom';
+import { motion } from 'framer-motion';
 import Layout from '../components/Layout';
+import { StaggerGrid, StaggerCard } from '../components/MotionPrimitives';
 import { supabase } from '../lib/supabase';
 import { formatCurrency, generateWhatsAppUrl, generateUpiUrl, getQrCodeImageUrl } from '../lib/utils';
 import {
@@ -207,7 +209,7 @@ export default function Analytics() {
 
   return (
     <Layout>
-      <div className="flex flex-col gap-6 max-w-5xl mx-auto pb-12 animate-in fade-in">
+      <div className="flex flex-col gap-6 w-full pb-12">
         
         {/* Header Bar */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -242,12 +244,12 @@ export default function Analytics() {
 
         {/* Global Summary Cards */}
         {data && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
             
             {/* Total Spend */}
-            <div className="rounded-3xl bg-card p-5 shadow-neu-outer flex flex-col justify-between gap-3">
+            <StaggerCard className="rounded-3xl bg-card p-4 sm:p-5 shadow-neu-outer flex flex-col justify-between gap-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-text-secondary uppercase tracking-wider">
+                <span className="text-[11px] sm:text-xs font-bold text-text-secondary uppercase tracking-wider">
                   Total Spent
                 </span>
                 <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-primary/10 text-primary">
@@ -255,28 +257,28 @@ export default function Analytics() {
                 </div>
               </div>
               <div>
-                <span className="text-2xl sm:text-3xl font-bold font-display text-text-main">
+                <span className="text-xl sm:text-3xl font-bold font-display text-text-main">
                   {formatCurrency(data.totalSpent)}
                 </span>
-                <p className="text-[11px] text-text-secondary mt-1">
-                  Across {data.totalSessionsCount} bills in {data.totalGroupsCount} groups
+                <p className="text-[10px] sm:text-[11px] text-text-secondary mt-1">
+                  {data.totalSessionsCount} bills • {data.totalGroupsCount} groups
                 </p>
               </div>
-            </div>
+            </StaggerCard>
 
             {/* Total Settled */}
-            <div className="rounded-3xl bg-card p-5 shadow-neu-outer flex flex-col justify-between gap-3">
+            <StaggerCard className="rounded-3xl bg-card p-4 sm:p-5 shadow-neu-outer flex flex-col justify-between gap-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-text-secondary uppercase tracking-wider">
-                  Total Settled
+                <span className="text-[11px] sm:text-xs font-bold text-text-secondary uppercase tracking-wider">
+                  Settled
                 </span>
                 <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-success/15 text-success">
                   <CheckCircle2 className="h-4 w-4" />
                 </div>
               </div>
               <div>
-                <div className="flex items-baseline gap-2">
-                  <span className="text-2xl sm:text-3xl font-bold font-display text-success">
+                <div className="flex items-baseline gap-1.5 flex-wrap">
+                  <span className="text-xl sm:text-3xl font-bold font-display text-success">
                     {formatCurrency(data.totalSettled)}
                   </span>
                   <span className="text-xs font-bold text-success/80">
@@ -284,18 +286,20 @@ export default function Analytics() {
                   </span>
                 </div>
                 <div className="w-full bg-card shadow-neu-inner rounded-full h-1.5 mt-2 overflow-hidden">
-                  <div
-                    className="bg-success h-full rounded-full transition-all duration-500"
-                    style={{ width: `${Math.min(100, data.settlementRate)}%` }}
+                  <motion.div
+                    initial={{ width: 0 }}
+                    animate={{ width: `${Math.min(100, data.settlementRate)}%` }}
+                    transition={{ duration: 0.7, ease: 'easeOut' }}
+                    className="bg-success h-full rounded-full"
                   />
                 </div>
               </div>
-            </div>
+            </StaggerCard>
 
             {/* Total Pending / Need to Collect */}
-            <div className="rounded-3xl bg-card p-5 shadow-neu-outer flex flex-col justify-between gap-3">
+            <StaggerCard className="rounded-3xl bg-card p-4 sm:p-5 shadow-neu-outer flex flex-col justify-between gap-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-text-secondary uppercase tracking-wider">
+                <span className="text-[11px] sm:text-xs font-bold text-text-secondary uppercase tracking-wider">
                   Need to Settle
                 </span>
                 <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-warning/15 text-warning">
@@ -303,36 +307,36 @@ export default function Analytics() {
                 </div>
               </div>
               <div>
-                <span className="text-2xl sm:text-3xl font-bold font-display text-warning">
+                <span className="text-xl sm:text-3xl font-bold font-display text-warning">
                   {formatCurrency(data.totalPending)}
                 </span>
-                <p className="text-[11px] text-text-secondary mt-1">
-                  Remaining amount to be collected
+                <p className="text-[10px] sm:text-[11px] text-text-secondary mt-1">
+                  Remaining to collect
                 </p>
               </div>
-            </div>
+            </StaggerCard>
 
             {/* Collection Progress & Diners */}
-            <div className="rounded-3xl bg-card p-5 shadow-neu-outer flex flex-col justify-between gap-3">
+            <StaggerCard className="rounded-3xl bg-card p-4 sm:p-5 shadow-neu-outer flex flex-col justify-between gap-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-text-secondary uppercase tracking-wider">
-                  Dining Network
+                <span className="text-[11px] sm:text-xs font-bold text-text-secondary uppercase tracking-wider">
+                  Network
                 </span>
                 <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-primary/10 text-primary">
                   <Users className="h-4 w-4" />
                 </div>
               </div>
               <div>
-                <span className="text-2xl sm:text-3xl font-bold font-display text-text-main">
+                <span className="text-xl sm:text-3xl font-bold font-display text-text-main">
                   {data.totalMembersCount} Diners
                 </span>
-                <p className="text-[11px] text-text-secondary mt-1">
-                  Participating across all dining circles
+                <p className="text-[10px] sm:text-[11px] text-text-secondary mt-1">
+                  Across all dining circles
                 </p>
               </div>
-            </div>
+            </StaggerCard>
 
-          </div>
+          </StaggerGrid>
         )}
 
         {/* Group Analytics Carousel / Overview */}

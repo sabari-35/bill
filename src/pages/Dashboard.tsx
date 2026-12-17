@@ -1,8 +1,10 @@
 import { useEffect, useState, useCallback } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { motion, AnimatePresence } from 'framer-motion';
 import { supabase } from '../lib/supabase';
 import Layout from '../components/Layout';
 import { formatCurrency } from '../lib/utils';
+import { StaggerGrid, StaggerCard, springEase } from '../components/MotionPrimitives';
 import { 
   Users, 
   Receipt, 
@@ -71,7 +73,12 @@ export default function Dashboard() {
         return;
       }
 
-      setUserName(user.user_metadata?.name || user.email?.split('@')[0] || 'Host');
+      setUserName(
+        user.user_metadata?.full_name ||
+          user.user_metadata?.name ||
+          user.email?.split('@')[0] ||
+          'Host'
+      );
 
       // Optimized single joined query: fetch groups with their members and sessions together + host profile!
       const [groupsRes, profileRes] = await Promise.all([
@@ -255,28 +262,30 @@ export default function Dashboard() {
         {/* Welcome Banner */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <h1 className="text-3xl sm:text-4xl font-bold font-display text-text-main">
-              Welcome back, <span className="font-brand text-4xl text-primary font-bold">{userName}</span>
+            <h1 className="text-2xl sm:text-4xl font-bold font-display text-text-main leading-tight">
+              Welcome back, <span className="font-brand text-3xl sm:text-4xl text-primary font-bold">{userName}</span>
             </h1>
-            <p className="text-sm text-text-secondary mt-1">
+            <p className="text-xs sm:text-sm text-text-secondary mt-1">
               All your dining circles and bills organized cleanly by group.
             </p>
           </div>
 
-          <div className="flex items-center gap-3">
-            <Link
-              to="/groups/new"
-              className="flex items-center gap-2 rounded-2xl bg-primary px-5 py-3 text-sm font-bold text-white shadow-neu-sm transition-all hover:bg-primary-hover hover:shadow-neu-inner-sm"
-            >
-              <Plus className="h-4 w-4" />
-              New Group
-            </Link>
+          <div className="flex items-center gap-3 self-start sm:self-auto">
+            <motion.div whileHover={{ scale: 1.03 }} whileTap={{ scale: 0.97 }}>
+              <Link
+                to="/groups/new"
+                className="flex items-center gap-2 rounded-2xl bg-primary px-5 py-3 text-sm font-bold text-white shadow-neu-sm transition-all hover:bg-primary-hover hover:shadow-neu-glow"
+              >
+                <Plus className="h-4 w-4" />
+                New Group
+              </Link>
+            </motion.div>
           </div>
         </div>
 
         {/* Performance Metrics Summary Bar */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
-          <div className="rounded-2xl sm:rounded-3xl bg-card p-4 sm:p-5 shadow-neu-outer flex flex-col gap-1">
+        <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+          <StaggerCard className="rounded-2xl sm:rounded-3xl bg-card p-4 sm:p-5 shadow-neu-outer flex flex-col gap-1">
             <div className="flex items-center gap-2 text-text-secondary text-xs font-semibold">
               <Users className="h-4 w-4 text-primary" />
               <span>Groups</span>
@@ -284,9 +293,9 @@ export default function Dashboard() {
             <span className="text-xl sm:text-2xl font-bold font-display text-text-main">
               {groups.length}
             </span>
-          </div>
+          </StaggerCard>
 
-          <div className="rounded-2xl sm:rounded-3xl bg-card p-4 sm:p-5 shadow-neu-outer flex flex-col gap-1">
+          <StaggerCard className="rounded-2xl sm:rounded-3xl bg-card p-4 sm:p-5 shadow-neu-outer flex flex-col gap-1">
             <div className="flex items-center gap-2 text-text-secondary text-xs font-semibold">
               <Receipt className="h-4 w-4 text-primary" />
               <span>Sessions</span>
@@ -294,9 +303,9 @@ export default function Dashboard() {
             <span className="text-xl sm:text-2xl font-bold font-display text-text-main">
               {totalSessionsCount}
             </span>
-          </div>
+          </StaggerCard>
 
-          <div className="rounded-2xl sm:rounded-3xl bg-card p-4 sm:p-5 shadow-neu-outer flex flex-col gap-1">
+          <StaggerCard className="rounded-2xl sm:rounded-3xl bg-card p-4 sm:p-5 shadow-neu-outer flex flex-col gap-1">
             <div className="flex items-center gap-2 text-text-secondary text-xs font-semibold">
               <TrendingUp className="h-4 w-4 text-success" />
               <span>Total Billed</span>
@@ -304,29 +313,31 @@ export default function Dashboard() {
             <span className="text-lg sm:text-2xl font-bold font-display text-primary truncate">
               {formatCurrency(totalAmountSettled)}
             </span>
-          </div>
+          </StaggerCard>
 
-          <Link
-            to="/analytics"
-            className="rounded-2xl sm:rounded-3xl bg-card p-4 sm:p-5 shadow-neu-outer hover:shadow-neu-inner transition-all flex flex-col justify-between gap-1 group border border-primary/20"
-          >
-            <div className="flex items-center justify-between text-xs font-semibold text-primary">
-              <span className="flex items-center gap-1.5">
-                <BarChart3 className="h-4 w-4" />
-                Ledger
-              </span>
-              <ChevronRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
-            </div>
-            <div>
-              <span className="text-sm sm:text-base font-bold font-display text-text-main group-hover:text-primary transition-colors block">
-                Settlements →
-              </span>
-              <span className="text-[10px] text-text-secondary font-medium block">
-                Track each person
-              </span>
-            </div>
-          </Link>
-        </div>
+          <StaggerCard>
+            <Link
+              to="/analytics"
+              className="h-full rounded-2xl sm:rounded-3xl bg-card p-4 sm:p-5 shadow-neu-outer hover:shadow-neu-inner transition-all flex flex-col justify-between gap-1 group border border-primary/20"
+            >
+              <div className="flex items-center justify-between text-xs font-semibold text-primary">
+                <span className="flex items-center gap-1.5">
+                  <BarChart3 className="h-4 w-4" />
+                  Ledger
+                </span>
+                <ChevronRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
+              </div>
+              <div>
+                <span className="text-sm sm:text-base font-bold font-display text-text-main group-hover:text-primary transition-colors block">
+                  Settlements →
+                </span>
+                <span className="text-[10px] text-text-secondary font-medium block">
+                  Track each person
+                </span>
+              </div>
+            </Link>
+          </StaggerCard>
+        </StaggerGrid>
 
         {/* Groups Listing (Hierarchy: Groups -> Nested Sessions) */}
         <section className="flex flex-col gap-4">
@@ -406,15 +417,17 @@ export default function Dashboard() {
                         </div>
                       </div>
 
-                      {/* Group Action Buttons */}
-                      <div className="flex items-center gap-2 sm:gap-3">
-                        <button
+                    {/* Group Action Buttons */}
+                      <div className="flex items-center gap-2 sm:gap-3 w-full sm:w-auto justify-end">
+                        <motion.button
+                          whileHover={{ scale: 1.03 }}
+                          whileTap={{ scale: 0.96 }}
                           onClick={(e) => handleOpenStartSessionModal(group, e)}
-                          className="flex items-center gap-1.5 rounded-2xl bg-primary px-4 py-2.5 text-xs font-bold text-white shadow-neu-sm hover:bg-primary-hover hover:shadow-neu-inner-sm transition-all"
+                          className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 rounded-2xl bg-primary px-4 py-2.5 text-xs font-bold text-white shadow-neu-sm hover:bg-primary-hover hover:shadow-neu-inner-sm transition-all"
                         >
                           <Play className="h-3.5 w-3.5 fill-current" />
                           <span>Start Bill</span>
-                        </button>
+                        </motion.button>
 
                         <Link
                           to={`/groups/${group.id}/members`}
@@ -427,7 +440,7 @@ export default function Dashboard() {
 
                         <button
                           onClick={() => toggleGroupExpand(group.id)}
-                          className="flex h-9 w-9 items-center justify-center rounded-xl bg-card text-text-secondary shadow-neu-sm hover:shadow-neu-inner-sm transition-transform"
+                          className="flex h-9 w-9 items-center justify-center rounded-xl bg-card text-text-secondary shadow-neu-sm hover:shadow-neu-inner-sm transition-transform shrink-0"
                           title={isExpanded ? 'Collapse sessions' : 'Expand sessions'}
                         >
                           <ChevronRight
@@ -440,67 +453,77 @@ export default function Dashboard() {
                     </div>
 
                     {/* Nested Sessions for this Group (Collapsible) */}
-                    {isExpanded && (
-                      <div className="pt-3 border-t border-text-secondary/10 flex flex-col gap-2.5 animate-in fade-in">
-                        <span className="text-xs font-bold text-text-secondary uppercase tracking-wider px-1">
-                          Sessions for {group.name}
-                        </span>
-
-                        {group.sessions.length === 0 ? (
-                          <div className="rounded-2xl bg-card p-4 text-center shadow-neu-inner flex items-center justify-between text-xs">
-                            <span className="text-text-secondary">
-                              No bills split for this group yet.
+                    <AnimatePresence initial={false}>
+                      {isExpanded && (
+                        <motion.div
+                          initial={{ opacity: 0, height: 0 }}
+                          animate={{ opacity: 1, height: 'auto' }}
+                          exit={{ opacity: 0, height: 0 }}
+                          transition={{ duration: 0.24, ease: springEase }}
+                          className="overflow-hidden"
+                        >
+                          <div className="pt-3 border-t border-text-secondary/10 flex flex-col gap-2.5">
+                            <span className="text-xs font-bold text-text-secondary uppercase tracking-wider px-1">
+                              Sessions for {group.name}
                             </span>
-                            <button
-                              onClick={(e) => handleOpenStartSessionModal(group, e)}
-                              className="font-bold text-primary hover:underline"
-                            >
-                              + Start First Bill Session
-                            </button>
-                          </div>
-                        ) : (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            {group.sessions.map((sess) => (
-                              <Link
-                                key={sess.id}
-                                to={`/sessions/${sess.id}`}
-                                className="flex items-center justify-between rounded-2xl bg-card p-3.5 px-4 shadow-neu-sm hover:shadow-neu-inner-sm transition-all group/sess"
-                              >
-                                <div>
-                                  <div className="font-bold text-sm text-text-main group-hover/sess:text-primary transition-colors">
-                                    {sess.restaurant_name || 'Restaurant Bill'}
-                                  </div>
-                                  <div className="flex items-center gap-2 text-[11px] text-text-secondary mt-0.5">
-                                    <span className="flex items-center gap-1">
-                                      <Calendar className="h-3 w-3" />
-                                      {new Date(sess.created_at).toLocaleDateString()}
-                                    </span>
-                                    {sess.table_number && <span>• {sess.table_number}</span>}
-                                  </div>
-                                </div>
 
-                                <div className="text-right">
-                                  <div className="font-bold text-sm text-primary font-display">
-                                    {formatCurrency(sess.grand_total)}
-                                  </div>
-                                  <span
-                                    className={`text-[10px] font-bold px-2 py-0.5 rounded-lg inline-block mt-0.5 ${
-                                      sess.status === 'COMPLETED'
-                                        ? 'bg-success/15 text-success'
-                                        : sess.status === 'LOCKED'
-                                        ? 'bg-warning/15 text-warning'
-                                        : 'bg-primary/15 text-primary'
-                                    }`}
+                            {group.sessions.length === 0 ? (
+                              <div className="rounded-2xl bg-card p-4 text-center shadow-neu-inner flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <span className="text-text-secondary">
+                                  No bills split for this group yet.
+                                </span>
+                                <button
+                                  onClick={(e) => handleOpenStartSessionModal(group, e)}
+                                  className="font-bold text-primary hover:underline"
+                                >
+                                  + Start First Bill Session
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                                {group.sessions.map((sess) => (
+                                  <Link
+                                    key={sess.id}
+                                    to={`/sessions/${sess.id}`}
+                                    className="flex items-center justify-between rounded-2xl bg-card p-3.5 px-4 shadow-neu-sm hover:shadow-neu-inner-sm hover:-translate-y-0.5 transition-all group/sess"
                                   >
-                                    {sess.status}
-                                  </span>
-                                </div>
-                              </Link>
-                            ))}
+                                    <div className="min-w-0 pr-2">
+                                      <div className="font-bold text-sm text-text-main group-hover/sess:text-primary transition-colors truncate">
+                                        {sess.restaurant_name || 'Restaurant Bill'}
+                                      </div>
+                                      <div className="flex items-center gap-2 text-[11px] text-text-secondary mt-0.5">
+                                        <span className="flex items-center gap-1">
+                                          <Calendar className="h-3 w-3" />
+                                          {new Date(sess.created_at).toLocaleDateString()}
+                                        </span>
+                                        {sess.table_number && <span className="truncate">• {sess.table_number}</span>}
+                                      </div>
+                                    </div>
+
+                                    <div className="text-right shrink-0">
+                                      <div className="font-bold text-sm text-primary font-display">
+                                        {formatCurrency(sess.grand_total)}
+                                      </div>
+                                      <span
+                                        className={`text-[10px] font-bold px-2 py-0.5 rounded-lg inline-block mt-0.5 ${
+                                          sess.status === 'COMPLETED'
+                                            ? 'bg-success/15 text-success'
+                                            : sess.status === 'LOCKED'
+                                            ? 'bg-warning/15 text-warning'
+                                            : 'bg-primary/15 text-primary'
+                                        }`}
+                                      >
+                                        {sess.status}
+                                      </span>
+                                    </div>
+                                  </Link>
+                                ))}
+                              </div>
+                            )}
                           </div>
-                        )}
-                      </div>
-                    )}
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
                   </div>
                 );
               })}
@@ -509,9 +532,21 @@ export default function Dashboard() {
         </section>
 
         {/* Modal: Ask for Session Name when Starting Session */}
-        {sessionModalGroup && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
-            <div className="w-full max-w-md rounded-3xl bg-card p-6 sm:p-8 shadow-neu-outer animate-in fade-in zoom-in-95 max-h-[90vh] overflow-y-auto">
+        <AnimatePresence>
+          {sessionModalGroup && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+            >
+              <motion.div
+                initial={{ opacity: 0, scale: 0.94, y: 12 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.94, y: 12 }}
+                transition={{ duration: 0.22, ease: springEase }}
+                className="w-full max-w-md rounded-3xl bg-card p-6 sm:p-8 shadow-neu-outer max-h-[90vh] overflow-y-auto"
+              >
               <div className="flex items-center justify-between mb-4">
                 <div>
                   <h3 className="text-xl font-bold font-display text-text-main">
@@ -710,9 +745,10 @@ export default function Dashboard() {
                   </button>
                 </div>
               </form>
-            </div>
-          </div>
-        )}
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
       </div>
     </Layout>
