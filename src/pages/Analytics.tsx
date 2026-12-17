@@ -4,7 +4,7 @@ import { motion } from 'framer-motion';
 import Layout from '../components/Layout';
 import { StaggerGrid, StaggerCard } from '../components/MotionPrimitives';
 import { supabase } from '../lib/supabase';
-import { formatCurrency, generateWhatsAppUrl, generateUpiUrl, getQrCodeImageUrl } from '../lib/utils';
+import { formatCurrency, generateWhatsAppUrl, UPI_APP_OPEN_URL, downloadQrImage } from '../lib/utils';
 import {
   fetchGlobalAnalytics,
   type GlobalAnalytics,
@@ -23,7 +23,10 @@ import {
   Sparkles,
   RefreshCw,
   FolderOpen,
-  X
+  X,
+  Download,
+  Copy,
+  Smartphone
 } from 'lucide-react';
 
 function WhatsAppIcon({ className = "h-4 w-4" }: { className?: string }) {
@@ -39,6 +42,7 @@ export default function Analytics() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [hostUpi, setHostUpi] = useState<string>('host@upi');
+  const [hostQrUrl, setHostQrUrl] = useState<string | null>(null);
 
   // Search & Filters
   const [searchTerm, setSearchTerm] = useState('');
@@ -58,17 +62,18 @@ export default function Analytics() {
       const analytics = await fetchGlobalAnalytics();
       setData(analytics);
 
-      // Fetch host's default UPI ID
+      // Fetch host's default UPI ID & QR image
       const { data: { user } } = await supabase.auth.getUser();
       if (user) {
         const { data: profile } = await supabase
           .from('profiles')
-          .select('upi_id')
+          .select('upi_id, upi_qr_url')
           .eq('id', user.id)
           .single();
         if (profile?.upi_id) {
           setHostUpi(profile.upi_id);
         }
+        setHostQrUrl(profile?.upi_qr_url || null);
       }
     } catch (err: any) {
       console.error('Failed to load analytics:', err);
@@ -157,8 +162,8 @@ export default function Analytics() {
     });
 
     msg += `\n*Total Pending: ${formatCurrency(member.totalPending)}*\n\n`;
-    msg += `You can settle directly via UPI to: *${hostUpi}*\n`;
-    msg += `UPI Link: ${generateUpiUrl({ upiId: hostUpi, amountInRupees: member.totalPending / 100, payeeName: 'SplitBill Settlement' })}\n\n`;
+    msg += `Please pay via UPI ID: *${hostUpi}*\n`;
+    msg += `(Open any UPI app like GPay, PhonePe, or Paytm to settle.)\n\n`;
     msg += `Thank you! 🍽️`;
 
     const url = generateWhatsAppUrl({ phone: member.phone, message: msg });
@@ -517,7 +522,7 @@ export default function Analytics() {
                           {member.name.charAt(0).toUpperCase()}
                         </div>
                         <div className="min-w-0">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <span className="font-bold text-base text-text-main truncate">
                               {member.name}
                             </span>
@@ -633,44 +638,86 @@ export default function Analytics() {
                             {member.sessions.map((sess) => (
                               <div
                                 key={sess.sessionId}
-                                className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-2xl bg-card p-3 shadow-neu-inner text-xs"
+                                className="flex flex-col gap-2 rounded-2xl bg-card p-3 shadow-neu-inner text-xs"
                               >
-                                <div>
-                                  <Link
-                                    to={`/sessions/${sess.sessionId}`}
-                                    className="font-bold text-text-main hover:text-primary transition-colors hover:underline block"
-                                  >
-                                    {sess.sessionRestaurant}
-                                  </Link>
-                                  <span className="text-[10px] text-text-secondary">
-                                    {new Date(sess.sessionDate).toLocaleDateString()} • Table total: {formatCurrency(sess.grandTotal)}
-                                  </span>
-                                </div>
-
-                                <div className="flex items-center justify-between sm:justify-end gap-3">
-                                  <div className="text-right">
-                                    <span className="text-[10px] text-text-secondary block">Their Share:</span>
-                                    <span className="font-bold text-primary font-display">{formatCurrency(sess.shareAmount)}</span>
+                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <Link
+                                      to={`/sessions/${sess.sessionId}`}
+                                      className="font-bold text-text-main hover:text-primary transition-colors hover:underline block truncate"
+                                    >
+                                      {sess.sessionRestaurant}
+                                    </Link>
+                                    <span className="text-[10px] text-text-secondary">
+                                      {new Date(sess.sessionDate).toLocaleDateString()} • Table total: {formatCurrency(sess.grandTotal)}
+                                    </span>
                                   </div>
 
-                                  <button
-                                    onClick={() =>
-                                      handleToggleParticipantPayment(
-                                        sess.participantId,
-                                        sess.isPaid,
-                                        sess.sessionId,
-                                        sess.shareAmount
-                                      )
-                                    }
-                                    className={`rounded-xl px-2.5 py-1 text-xs font-bold shadow-neu-sm transition-all ${
-                                      sess.isPaid
-                                        ? 'bg-success text-white hover:bg-success/90'
-                                        : 'bg-card text-warning shadow-neu-inner hover:bg-warning/15'
-                                    }`}
-                                  >
-                                    {sess.isPaid ? 'Settled ✅' : 'Mark Paid?'}
-                                  </button>
+                                  <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                                    <div className="text-right">
+                                      <span className="text-[10px] text-text-secondary block">Their Share:</span>
+                                      <span className="font-bold text-primary font-display">{formatCurrency(sess.shareAmount)}</span>
+                                    </div>
+
+                                    <button
+                                      onClick={() =>
+                                        handleToggleParticipantPayment(
+                                          sess.participantId,
+                                          sess.isPaid,
+                                          sess.sessionId,
+                                          sess.shareAmount
+                                        )
+                                      }
+                                      className={`rounded-xl px-2.5 py-1 text-xs font-bold shadow-neu-sm transition-all ${
+                                        sess.isPaid
+                                          ? 'bg-success text-white hover:bg-success/90'
+                                          : 'bg-card text-warning shadow-neu-inner hover:bg-warning/15'
+                                      }`}
+                                    >
+                                      {sess.isPaid ? 'Settled ✅' : 'Mark Paid?'}
+                                    </button>
+                                  </div>
                                 </div>
+
+                                {sess.items.length > 0 && (
+                                  <div className="flex flex-col gap-1 pt-2 border-t border-text-secondary/10 text-[11px] text-text-secondary">
+                                    {sess.items.map((item) => (
+                                      <div key={item.itemId} className="flex items-center justify-between gap-2">
+                                        <span className="truncate">
+                                          • {item.name}{' '}
+                                          <span className="opacity-75">
+                                            ({item.splitType === 'PORTION'
+                                              ? `${item.portion}/${item.totalPortions}`
+                                              : item.totalPortions > 1
+                                              ? `1/${item.totalPortions} shared`
+                                              : 'solo'})
+                                          </span>
+                                        </span>
+                                        <span className="font-semibold text-text-main shrink-0">
+                                          {formatCurrency(item.shareAmount)}
+                                        </span>
+                                      </div>
+                                    ))}
+                                    {sess.taxShare > 0 && (
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span>• Tax share</span>
+                                        <span className="font-semibold text-text-main">+{formatCurrency(sess.taxShare)}</span>
+                                      </div>
+                                    )}
+                                    {sess.serviceShare > 0 && (
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span>• Service / Tip</span>
+                                        <span className="font-semibold text-text-main">+{formatCurrency(sess.serviceShare)}</span>
+                                      </div>
+                                    )}
+                                    {sess.discountShare > 0 && (
+                                      <div className="flex items-center justify-between gap-2 text-success">
+                                        <span>• Discount</span>
+                                        <span className="font-semibold">-{formatCurrency(sess.discountShare)}</span>
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
                               </div>
                             ))}
                           </div>
@@ -716,33 +763,59 @@ export default function Analytics() {
                 </span>
               </div>
 
-              {/* QR Image */}
-              <div className="p-3 bg-white rounded-2xl shadow-neu-inner">
-                <img
-                  src={getQrCodeImageUrl(
-                    generateUpiUrl({
-                      upiId: hostUpi,
-                      payeeName: 'SplitBill Settlement',
-                      amountInRupees: qrModalMember.totalPending / 100,
-                      note: `Settlement for ${qrModalMember.groupName}`
-                    }),
-                    220
-                  )}
-                  alt="UPI QR Code"
-                  className="h-48 w-48 object-contain"
-                />
+              {/* Host Uploaded QR Image (Downloadable) */}
+              {hostQrUrl ? (
+                <div className="flex flex-col items-center gap-2.5">
+                  <div className="p-3 bg-white rounded-2xl shadow-neu-inner">
+                    <img
+                      src={hostQrUrl}
+                      alt="Host UPI QR Code"
+                      className="h-48 w-48 object-contain"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => downloadQrImage(hostQrUrl, `${hostUpi || 'host'}-upi-qr.png`)}
+                    className="flex items-center gap-1.5 rounded-xl bg-card px-4 py-2 text-xs font-bold text-primary shadow-neu-sm hover:shadow-neu-inner-sm"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Download QR Code
+                  </button>
+                </div>
+              ) : (
+                <div className="w-full rounded-2xl bg-card p-4 shadow-neu-inner text-center text-xs text-text-secondary">
+                  No host UPI QR image uploaded yet. Upload your QR inside any bill session workspace.
+                </div>
+              )}
+
+              <div className="flex items-center justify-between w-full rounded-2xl bg-card px-3.5 py-2.5 shadow-neu-inner text-xs">
+                <span className="font-semibold text-text-main truncate">UPI: {hostUpi}</span>
+                <button
+                  type="button"
+                  onClick={() => navigator.clipboard.writeText(hostUpi)}
+                  className="text-primary font-bold flex items-center gap-1 shrink-0 ml-2"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  Copy
+                </button>
               </div>
 
-              <p className="text-[11px] text-text-secondary text-center">
-                Scan with any UPI app (GPay, PhonePe, Paytm) to settle the pending balance.
-              </p>
+              <div className="flex flex-col w-full gap-2">
+                <a
+                  href={UPI_APP_OPEN_URL}
+                  className="w-full flex items-center justify-center gap-2 rounded-2xl bg-primary py-3 text-xs font-bold text-white shadow-neu-sm hover:bg-primary-hover transition-all"
+                >
+                  <Smartphone className="h-4 w-4" />
+                  Open UPI App
+                </a>
 
-              <button
-                onClick={() => setQrModalMember(null)}
-                className="w-full rounded-2xl bg-primary py-3 text-xs font-bold text-white shadow-neu-sm hover:bg-primary-hover transition-all"
-              >
-                Done
-              </button>
+                <button
+                  onClick={() => setQrModalMember(null)}
+                  className="w-full rounded-2xl bg-card py-3 text-xs font-bold text-text-secondary shadow-neu-sm hover:text-text-main transition-all"
+                >
+                  Done
+                </button>
+              </div>
             </div>
           </div>
         )}

@@ -1,19 +1,22 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { supabase } from '../lib/supabase';
 import { springEase } from '../components/MotionPrimitives';
+import Toast from '../components/Toast';
 import { 
   formatCurrency, 
-  fromPaise, 
-  generateUpiUrl, 
-  getQrCodeImageUrl 
+  UPI_APP_OPEN_URL,
+  downloadQrImage
 } from '../lib/utils';
 import {
   Receipt,
   Users,
-  CheckCircle2,
-  AlertCircle
+  AlertCircle,
+  Download,
+  Copy,
+  Smartphone,
+  QrCode
 } from 'lucide-react';
 
 interface SessionData {
@@ -26,6 +29,8 @@ interface SessionData {
   service_charge: number;
   discount: number;
   grand_total: number;
+  host_upi_id?: string | null;
+  host_qr_url?: string | null;
   created_at: string;
   groups?: {
     name: string;
@@ -72,7 +77,7 @@ export default function GuestSessionView() {
   // Selected diner
   const [selectedParticipantId, setSelectedParticipantId] = useState<string>('');
   const [hostUpi, setHostUpi] = useState<string>('host@upi');
-  const [notifyingPaid, setNotifyingPaid] = useState(false);
+  const [hostQrUrl, setHostQrUrl] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const loadGuestData = useCallback(async () => {
@@ -94,6 +99,7 @@ export default function GuestSessionView() {
       if (sData.host_upi_id) {
         setHostUpi(sData.host_upi_id);
       }
+      setHostQrUrl(sData.host_qr_url || null);
 
       if (partRes.error) throw partRes.error;
       const partList = partRes.data || [];
@@ -134,9 +140,12 @@ export default function GuestSessionView() {
     loadGuestData();
   }, [loadGuestData]);
 
+  const toastTimerRef = useRef<number | null>(null);
+
   const showToast = (msg: string) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3000);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 3000);
   };
 
   const allocationsByItem = useMemo(() => {
@@ -225,46 +234,6 @@ export default function GuestSessionView() {
     setSelectedParticipantId(id);
   };
 
-  const handleNotifyPaid = async () => {
-    if (!selectedParticipant || !sessionId || notifyingPaid) return;
-    setNotifyingPaid(true);
-
-    try {
-      // 1. Update participant status to PAID in database
-      const { error: partErr } = await supabase
-        .from('session_participants')
-        .update({ status: 'PAID' })
-        .eq('id', selectedParticipant.id);
-
-      if (partErr) throw partErr;
-
-      // 2. Persist in payments table in database
-      const { error: payErr } = await supabase
-        .from('payments')
-        .upsert({
-          session_id: sessionId,
-          participant_id: selectedParticipant.id,
-          amount: owesPaise,
-          currency: 'INR',
-          status: 'SUCCESS',
-          paid_at: new Date().toISOString(),
-        }, { onConflict: 'session_id,participant_id' });
-
-      if (payErr) throw payErr;
-
-      setParticipants((prev) =>
-        prev.map((p) => (p.id === selectedParticipant.id ? { ...p, status: 'PAID' } : p))
-      );
-
-      showToast('Payment recorded in database & host notified! 🎉');
-    } catch (e: any) {
-      console.error('Failed to persist payment status in DB', e);
-      alert(`Could not save payment status: ${e.message || 'Please try again'}`);
-    } finally {
-      setNotifyingPaid(false);
-    }
-  };
-
   if (loading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-background p-6">
@@ -293,23 +262,16 @@ export default function GuestSessionView() {
   }
 
   const owesPaise = selectedBreakdown?.totalOwed || 0;
-  const owesRupees = fromPaise(owesPaise);
-  const upiUrl = generateUpiUrl({
-    upiId: hostUpi,
-    payeeName: 'SplitBill Host',
-    amountInRupees: owesRupees,
-    note: `SplitBill - ${session.restaurant_name || 'Bill'}`,
-  });
 
   return (
     <div className="min-h-screen bg-background text-text-main font-sans selection:bg-primary selection:text-white pb-16">
       {/* Toast */}
-      {toastMessage && (
-        <div className="fixed top-6 right-6 z-50 flex items-center gap-2 rounded-2xl bg-card px-5 py-3 text-sm font-semibold text-text-main shadow-neu-outer border border-success/30 animate-bounce">
-          <CheckCircle2 className="h-4 w-4 text-success" />
-          {toastMessage}
-        </div>
-      )}
+      <Toast
+        message={toastMessage}
+        onClose={() => setToastMessage(null)}
+        hasBottomNav={false}
+        variant="success"
+      />
 
       {/* Header Banner */}
       <header className="sticky top-0 z-40 glass-overlay shadow-neu-sm px-6 py-3.5 flex items-center justify-between rounded-b-3xl">
@@ -482,37 +444,66 @@ export default function GuestSessionView() {
               )}
             </div>
 
-            {/* UPI QR Code and Pay Button */}
+            {/* Host UPI QR Code (Downloadable) and UPI App Launcher */}
             {selectedParticipant.status !== 'PAID' && (
               <div className="flex flex-col items-center gap-4 pt-1">
-                <div className="p-4 rounded-2xl bg-white shadow-neu-inner">
-                  <img
-                    src={getQrCodeImageUrl(upiUrl, 200)}
-                    alt="UPI Payment QR"
-                    className="h-44 w-44 object-contain"
-                  />
+                {hostQrUrl ? (
+                  <div className="flex flex-col items-center gap-3">
+                    <div className="p-4 rounded-2xl bg-white shadow-neu-inner">
+                      <img
+                        src={hostQrUrl}
+                        alt="Host UPI Payment QR"
+                        className="h-48 w-48 object-contain"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => downloadQrImage(hostQrUrl, `${hostUpi || 'host'}-upi-qr.png`)}
+                      className="flex items-center gap-1.5 rounded-xl bg-card px-4 py-2 text-xs font-bold text-primary shadow-neu-sm hover:shadow-neu-inner-sm transition-all"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Download QR Code
+                    </button>
+                  </div>
+                ) : (
+                  <div className="w-full rounded-2xl bg-card p-4 shadow-neu-inner text-center text-xs text-text-secondary flex flex-col items-center gap-1.5">
+                    <QrCode className="h-7 w-7 text-primary opacity-60" />
+                    <span className="font-semibold text-text-main">Pay using Host UPI ID below</span>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between w-full rounded-2xl bg-card px-4 py-3 shadow-neu-inner text-xs">
+                  <div className="min-w-0">
+                    <span className="text-[10px] text-text-secondary uppercase font-bold block">Host UPI ID</span>
+                    <span className="font-bold text-text-main truncate block">{hostUpi}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(hostUpi);
+                      showToast('UPI ID copied!');
+                    }}
+                    className="flex items-center gap-1 rounded-xl bg-card px-3 py-1.5 text-xs font-bold text-primary shadow-neu-sm hover:shadow-neu-inner-sm shrink-0"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    Copy
+                  </button>
                 </div>
 
                 <p className="text-xs text-text-secondary text-center max-w-xs">
-                  Scan QR with <strong>GPay, PhonePe, Paytm, or BHIM</strong> to pay {formatCurrency(owesPaise)} directly to host.
+                  {hostQrUrl
+                    ? `Download the QR code, open GPay, PhonePe, Paytm, or BHIM, and scan from gallery to pay ${formatCurrency(owesPaise)}.`
+                    : `Copy the UPI ID and pay ${formatCurrency(owesPaise)} inside GPay, PhonePe, Paytm, or BHIM.`}
                 </p>
 
                 <div className="flex flex-col w-full gap-2.5">
                   <a
-                    href={upiUrl}
+                    href={UPI_APP_OPEN_URL}
                     className="flex items-center justify-center gap-2 rounded-2xl bg-primary py-4 text-base font-bold text-white shadow-neu-sm hover:bg-primary-hover transition-all"
                   >
-                    Pay via UPI App ({formatCurrency(owesPaise)})
+                    <Smartphone className="h-5 w-5" />
+                    Open UPI App
                   </a>
-
-                  <button
-                    onClick={handleNotifyPaid}
-                    disabled={notifyingPaid}
-                    className="flex items-center justify-center gap-1.5 rounded-2xl bg-card py-3 text-xs font-bold text-text-secondary shadow-neu-sm hover:text-success hover:shadow-neu-inner-sm disabled:opacity-50"
-                  >
-                    <CheckCircle2 className="h-4 w-4" />
-                    {notifyingPaid ? 'Recording Payment...' : 'I have already paid'}
-                  </button>
                 </div>
               </div>
             )}

@@ -1,5 +1,17 @@
 import { supabase } from './supabase';
 
+export interface MemberSessionItemDetail {
+  itemId: string;
+  name: string;
+  orderedQuantity: number;
+  unitPrice: number; // in paise
+  totalPrice: number; // in paise
+  portion: number;
+  totalPortions: number;
+  splitType: string;
+  shareAmount: number; // in paise
+}
+
 export interface MemberSessionShare {
   sessionId: string;
   sessionRestaurant: string;
@@ -8,6 +20,11 @@ export interface MemberSessionShare {
   groupName: string;
   grandTotal: number; // in paise
   shareAmount: number; // in paise
+  baseAmount: number; // in paise
+  taxShare: number; // in paise
+  serviceShare: number; // in paise
+  discountShare: number; // in paise
+  items: MemberSessionItemDetail[];
   isPaid: boolean;
   participantId: string;
 }
@@ -51,6 +68,137 @@ export interface GlobalAnalytics {
   allMembers: MemberSettlementSummary[];
 }
 
+export interface ParticipantSessionBreakdown {
+  totalOwed: number;
+  baseAmount: number;
+  taxShare: number;
+  serviceShare: number;
+  discountShare: number;
+  items: MemberSessionItemDetail[];
+}
+
+/**
+ * Calculates detailed share + itemized dishes for each participant in a session
+ */
+export function calculateDetailedSessionShares(
+  session: {
+    id: string;
+    subtotal: number;
+    tax_total: number;
+    service_charge: number;
+    discount: number;
+    grand_total: number;
+  },
+  participants: { id: string; group_member_id: string; status: string }[],
+  items: { id: string; session_id: string; name?: string; ordered_quantity?: number; unit_price?: number; total_price: number }[],
+  allocations: { item_id: string; participant_id: string; quantity: number; split_type?: string }[]
+): Map<string, ParticipantSessionBreakdown> {
+  const result = new Map<string, ParticipantSessionBreakdown>();
+
+  if (!participants || participants.length === 0) {
+    return result;
+  }
+
+  // If no items yet, divide grand_total equally among participants
+  if (!items || items.length === 0) {
+    const total = session.grand_total || 0;
+    const equalShare = Math.round(total / participants.length);
+    for (const p of participants) {
+      result.set(p.id, {
+        totalOwed: equalShare,
+        baseAmount: equalShare,
+        taxShare: 0,
+        serviceShare: 0,
+        discountShare: 0,
+        items: [],
+      });
+    }
+    return result;
+  }
+
+  // Map allocations by item
+  const allocByItem = new Map<string, { participant_id: string; quantity: number; split_type?: string }[]>();
+  for (const a of allocations || []) {
+    const list = allocByItem.get(a.item_id) || [];
+    list.push(a);
+    allocByItem.set(a.item_id, list);
+  }
+
+  const baseAmounts = new Map<string, number>();
+  const memberItems = new Map<string, MemberSessionItemDetail[]>();
+  for (const p of participants) {
+    baseAmounts.set(p.id, 0);
+    memberItems.set(p.id, []);
+  }
+
+  let itemsSubtotal = 0;
+  for (const item of items) {
+    itemsSubtotal += item.total_price || 0;
+    const itemAllocs = allocByItem.get(item.id) || [];
+    if (itemAllocs.length === 0) continue;
+
+    const totalQty = itemAllocs.reduce((sum, a) => sum + (a.quantity || 1), 0);
+    if (totalQty <= 0) continue;
+
+    for (const a of itemAllocs) {
+      const pQty = a.quantity || 1;
+      const amount = Math.round(((item.total_price || 0) * pQty) / totalQty);
+      baseAmounts.set(a.participant_id, (baseAmounts.get(a.participant_id) || 0) + amount);
+
+      const list = memberItems.get(a.participant_id);
+      if (list) {
+        list.push({
+          itemId: item.id,
+          name: item.name || 'Dish',
+          orderedQuantity: item.ordered_quantity || 1,
+          unitPrice: item.unit_price || 0,
+          totalPrice: item.total_price || 0,
+          portion: pQty,
+          totalPortions: totalQty,
+          splitType: a.split_type || 'EQUAL',
+          shareAmount: amount,
+        });
+      }
+    }
+  }
+
+  const subtotal = session.subtotal > 0 ? session.subtotal : itemsSubtotal;
+  const tax = session.tax_total || 0;
+  const service = session.service_charge || 0;
+  const discount = session.discount || 0;
+
+  for (const p of participants) {
+    const base = baseAmounts.get(p.id) || 0;
+    const pItems = memberItems.get(p.id) || [];
+    if (subtotal > 0 && base > 0) {
+      const ratio = base / subtotal;
+      const taxShare = Math.round(tax * ratio);
+      const serviceShare = Math.round(service * ratio);
+      const discountShare = Math.round(discount * ratio);
+      const finalShare = Math.max(0, base + taxShare + serviceShare - discountShare);
+      result.set(p.id, {
+        totalOwed: finalShare,
+        baseAmount: base,
+        taxShare,
+        serviceShare,
+        discountShare,
+        items: pItems,
+      });
+    } else {
+      result.set(p.id, {
+        totalOwed: base,
+        baseAmount: base,
+        taxShare: 0,
+        serviceShare: 0,
+        discountShare: 0,
+        items: pItems,
+      });
+    }
+  }
+
+  return result;
+}
+
 /**
  * Calculates the exact share for each participant in a session
  */
@@ -67,70 +215,11 @@ export function calculateSessionShares(
   items: { id: string; session_id: string; total_price: number }[],
   allocations: { item_id: string; participant_id: string; quantity: number }[]
 ): Map<string, number> {
+  const detailed = calculateDetailedSessionShares(session, participants, items, allocations);
   const shares = new Map<string, number>();
-
-  if (!participants || participants.length === 0) {
-    return shares;
+  for (const [id, info] of detailed.entries()) {
+    shares.set(id, info.totalOwed);
   }
-
-  // If no items yet, divide grand_total equally among participants
-  if (!items || items.length === 0) {
-    const total = session.grand_total || 0;
-    const equalShare = Math.round(total / participants.length);
-    for (const p of participants) {
-      shares.set(p.id, equalShare);
-    }
-    return shares;
-  }
-
-  // Map allocations by item
-  const allocByItem = new Map<string, { participant_id: string; quantity: number }[]>();
-  for (const a of allocations || []) {
-    const list = allocByItem.get(a.item_id) || [];
-    list.push(a);
-    allocByItem.set(a.item_id, list);
-  }
-
-  const baseAmounts = new Map<string, number>();
-  for (const p of participants) {
-    baseAmounts.set(p.id, 0);
-  }
-
-  let itemsSubtotal = 0;
-  for (const item of items) {
-    itemsSubtotal += item.total_price || 0;
-    const itemAllocs = allocByItem.get(item.id) || [];
-    if (itemAllocs.length === 0) continue;
-
-    const totalQty = itemAllocs.reduce((sum, a) => sum + (a.quantity || 1), 0);
-    if (totalQty <= 0) continue;
-
-    for (const a of itemAllocs) {
-      const pQty = a.quantity || 1;
-      const amount = Math.round(((item.total_price || 0) * pQty) / totalQty);
-      baseAmounts.set(a.participant_id, (baseAmounts.get(a.participant_id) || 0) + amount);
-    }
-  }
-
-  const subtotal = session.subtotal > 0 ? session.subtotal : itemsSubtotal;
-  const tax = session.tax_total || 0;
-  const service = session.service_charge || 0;
-  const discount = session.discount || 0;
-
-  for (const p of participants) {
-    const base = baseAmounts.get(p.id) || 0;
-    if (subtotal > 0 && base > 0) {
-      const ratio = base / subtotal;
-      const taxShare = Math.round(tax * ratio);
-      const serviceShare = Math.round(service * ratio);
-      const discountShare = Math.round(discount * ratio);
-      const finalShare = Math.max(0, base + taxShare + serviceShare - discountShare);
-      shares.set(p.id, finalShare);
-    } else {
-      shares.set(p.id, base);
-    }
-  }
-
   return shares;
 }
 
@@ -232,10 +321,11 @@ export async function fetchGroupAnalytics(groupId: string): Promise<GroupAnalyti
     totalGroupSpent += session.grand_total || 0;
     const sessParts = partsBySession.get(session.id) || [];
     const sessItems = itemsBySession.get(session.id) || [];
-    const sessShares = calculateSessionShares(session, sessParts, sessItems, allocations);
+    const sessDetailed = calculateDetailedSessionShares(session, sessParts, sessItems, allocations);
 
     for (const p of sessParts) {
-      const share = sessShares.get(p.id) || 0;
+      const detail = sessDetailed.get(p.id);
+      const share = detail?.totalOwed || 0;
       const isPaid = p.status === 'PAID';
 
       if (isPaid) {
@@ -260,6 +350,11 @@ export async function fetchGroupAnalytics(groupId: string): Promise<GroupAnalyti
           groupName: group.name,
           grandTotal: session.grand_total,
           shareAmount: share,
+          baseAmount: detail?.baseAmount || 0,
+          taxShare: detail?.taxShare || 0,
+          serviceShare: detail?.serviceShare || 0,
+          discountShare: detail?.discountShare || 0,
+          items: detail?.items || [],
           isPaid,
           participantId: p.id,
         });

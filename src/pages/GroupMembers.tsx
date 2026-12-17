@@ -3,6 +3,7 @@ import { useParams, useNavigate, Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { supabase } from '../lib/supabase';
 import Layout from '../components/Layout';
+import Toast from '../components/Toast';
 import { StaggerGrid, StaggerCard } from '../components/MotionPrimitives';
 import { formatCurrency, generateWhatsAppUrl } from '../lib/utils';
 import { 
@@ -29,7 +30,6 @@ import {
   ChevronUp
 } from 'lucide-react';
 import { fetchGroupAnalytics, type GroupAnalytics, type MemberSettlementSummary } from '../lib/analytics';
-import { generateUpiUrl } from '../lib/utils';
 
 interface Group {
   id: string;
@@ -76,7 +76,10 @@ export default function GroupMembers() {
   // Group Analytics & Settlement states
   const [groupAnalytics, setGroupAnalytics] = useState<GroupAnalytics | null>(null);
   const [expandedMemberIds, setExpandedMemberIds] = useState<Set<string>>(new Set());
+  const [activeMemberDetailsId, setActiveMemberDetailsId] = useState<string | null>(null);
   const [hostUpi, setHostUpi] = useState<string>('host@upi');
+  const [hostQrUrl, setHostQrUrl] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   // New member form
   const [memberName, setMemberName] = useState('');
@@ -152,8 +155,9 @@ export default function GroupMembers() {
       // Pull other frequent friends across groups to enable 1-click add
       const { data: { user } } = await supabase.auth.getUser();
       if (user) {
-        const { data: profile } = await supabase.from('profiles').select('upi_id').eq('id', user.id).single();
+        const { data: profile } = await supabase.from('profiles').select('upi_id, upi_qr_url').eq('id', user.id).single();
         if (profile?.upi_id) setHostUpi(profile.upi_id);
+        if (profile?.upi_qr_url) setHostQrUrl(profile.upi_qr_url);
 
         const { data: allMembersData } = await supabase
           .from('group_members')
@@ -326,8 +330,8 @@ export default function GroupMembers() {
     });
 
     msg += `\n*Total Pending: ${formatCurrency(memberSummary.totalPending)}*\n\n`;
-    msg += `You can pay via UPI to: *${hostUpi}*\n`;
-    msg += `UPI Link: ${generateUpiUrl({ upiId: hostUpi, amountInRupees: memberSummary.totalPending / 100, payeeName: 'SplitBill Settlement' })}\n\n`;
+    msg += `Please pay via UPI ID: *${hostUpi}*\n`;
+    msg += `(Open any UPI app like GPay, PhonePe, or Paytm to settle.)\n\n`;
     msg += `Thanks! 🍽️`;
 
     const url = generateWhatsAppUrl({ phone: memberSummary.phone, message: msg });
@@ -470,6 +474,7 @@ export default function GroupMembers() {
             grand_total: 0,
             tax_percent: 5.0,
             host_upi_id: hostUpi || 'host@upi',
+            host_qr_url: hostQrUrl,
           },
         ])
         .select()
@@ -497,7 +502,8 @@ export default function GroupMembers() {
 
   const showNotification = (msg: string) => {
     setNotification(msg);
-    setTimeout(() => setNotification(null), 3000);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setNotification(null), 3000);
   };
 
   if (loading) {
@@ -535,12 +541,11 @@ export default function GroupMembers() {
     <Layout>
       <div className="flex flex-col gap-6 pt-2 pb-16">
         {/* Toast Alert */}
-        {notification && (
-          <div className="fixed top-20 right-6 z-50 flex items-center gap-2 rounded-2xl bg-card px-5 py-3 text-sm font-semibold text-success shadow-neu-outer border border-success/20 animate-bounce">
-            <CheckCircle2 className="h-4 w-4" />
-            {notification}
-          </div>
-        )}
+        <Toast
+          message={notification}
+          onClose={() => setNotification(null)}
+          variant="success"
+        />
 
         {/* Header Bar */}
         <div className="flex flex-wrap items-center justify-between gap-4">
@@ -703,144 +708,55 @@ export default function GroupMembers() {
                   </p>
                 </div>
               ) : (
-                <div className="flex flex-col gap-3 max-h-[560px] overflow-y-auto pr-1">
+                <div className="flex flex-col gap-3.5">
                   {members.map((member, index) => {
                     const memberSummary = groupAnalytics?.members.find((m) => m.memberId === member.id);
                     const isExpanded = expandedMemberIds.has(member.id);
                     const owes = memberSummary?.totalPending || 0;
                     const isFullySettled = owes <= 0 && (memberSummary?.totalBilled || 0) > 0;
+                    const hasSessions = Boolean(memberSummary && memberSummary.sessions.length > 0);
 
                     return (
                       <div
                         key={member.id}
-                        className="flex flex-col gap-2.5 rounded-2xl bg-card p-3.5 px-4 shadow-neu-sm transition-all hover:shadow-neu-inner-sm overflow-hidden"
+                        className="flex flex-col gap-3 rounded-2xl bg-card p-4 shadow-neu-sm transition-all hover:shadow-neu-inner-sm"
                       >
-                        {/* Member Header Row */}
-                        <div className="flex items-center justify-between gap-3">
+                        {/* Row 1: Identity + Status Badge + Delete */}
+                        <div className="flex flex-wrap items-start justify-between gap-2.5">
                           <div className="flex items-center gap-3 min-w-0 flex-1">
                             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-primary/20 to-primary/40 font-bold text-primary font-brand text-xl">
                               {member.name.charAt(0).toUpperCase()}
                             </div>
-                            <div className="min-w-0">
-                              <div className="font-semibold text-text-main flex items-center gap-2">
-                                <span className="truncate">{member.name}</span>
+                            <div className="min-w-0 flex-1">
+                              <div className="font-semibold text-text-main flex flex-wrap items-center gap-1.5">
+                                <span className="break-words">{member.name}</span>
                                 {index === 0 && (
                                   <span className="rounded-lg bg-primary/15 px-2 py-0.5 text-[10px] font-bold text-primary shrink-0">
                                     Initial
                                   </span>
                                 )}
                               </div>
-
-                              {/* Phone number display & edit */}
-                              {editingMemberId === member.id ? (
-                                <div className="flex items-center gap-2 mt-1">
-                                  <input
-                                    type="tel"
-                                    value={editingPhoneValue}
-                                    onChange={(e) => setEditingPhoneValue(e.target.value)}
-                                    placeholder="WhatsApp (e.g. 9876543210)"
-                                    className="rounded-xl border-none bg-card p-1.5 px-2.5 text-xs shadow-neu-inner outline-none w-44 font-sans"
-                                    autoFocus
-                                  />
-                                  <button
-                                    onClick={() => handleSavePhone(member.id)}
-                                    className="flex h-7 w-7 items-center justify-center rounded-lg bg-success text-white hover:opacity-90"
-                                    title="Save phone"
-                                  >
-                                    <Check className="h-3.5 w-3.5" />
-                                  </button>
-                                  <button
-                                    onClick={() => setEditingMemberId(null)}
-                                    className="flex h-7 w-7 items-center justify-center rounded-lg bg-card text-text-secondary hover:text-text-main shadow-neu-sm"
-                                    title="Cancel"
-                                  >
-                                    <X className="h-3.5 w-3.5" />
-                                  </button>
-                                </div>
-                              ) : (
-                                <div className="flex items-center gap-2 text-xs text-text-secondary mt-0.5">
-                                  {member.phone ? (
-                                    <>
-                                      <span className="flex items-center gap-1 font-medium text-text-main truncate">
-                                        <Phone className="h-3 w-3 text-success shrink-0" />
-                                        {member.phone}
-                                      </span>
-                                      <button
-                                        onClick={() => {
-                                          if (memberSummary && owes > 0) {
-                                            handleSendMemberWhatsAppReminder(memberSummary);
-                                          } else {
-                                            handleSendWhatsAppGreeting(member);
-                                          }
-                                        }}
-                                        className="flex items-center gap-1 text-[11px] font-semibold text-success hover:underline shrink-0"
-                                        title={owes > 0 ? 'Send pending bill summary' : 'Open WhatsApp chat'}
-                                      >
-                                        <WhatsAppIcon className="h-3 w-3 text-[#25D366]" />
-                                        WhatsApp
-                                      </button>
-                                      <button
-                                        onClick={() => {
-                                          setEditingMemberId(member.id);
-                                          setEditingPhoneValue(member.phone || '');
-                                        }}
-                                        className="text-text-secondary hover:text-primary shrink-0"
-                                        title="Edit WhatsApp number"
-                                      >
-                                        <Edit2 className="h-3 w-3" />
-                                      </button>
-                                    </>
-                                  ) : (
-                                    <button
-                                      onClick={() => {
-                                        setEditingMemberId(member.id);
-                                        setEditingPhoneValue('');
-                                      }}
-                                      className="flex items-center gap-1 text-[11px] font-semibold text-primary hover:underline"
-                                    >
-                                      <Phone className="h-3 w-3" />
-                                      + Add Phone
-                                    </button>
-                                  )}
-                                </div>
-                              )}
                             </div>
                           </div>
 
-                          {/* Settlement Status & Action Buttons */}
                           <div className="flex items-center gap-2 shrink-0">
-                            {/* Settlement Status Pill */}
-                            <div className="text-right">
-                              {owes > 0 ? (
-                                <span className="rounded-xl px-2.5 py-1 text-xs font-bold bg-warning/15 text-warning border border-warning/30 inline-block font-display">
-                                  Owes {formatCurrency(owes)} ⏳
-                                </span>
-                              ) : isFullySettled ? (
-                                <span className="rounded-xl px-2.5 py-1 text-xs font-bold bg-success/15 text-success border border-success/30 inline-block">
-                                  Settled ✅
-                                </span>
-                              ) : (
-                                <span className="text-[11px] text-text-secondary font-medium">
-                                  No bills
-                                </span>
-                              )}
-                            </div>
-
-                            {/* Expand bill session breakdown */}
-                            {memberSummary && memberSummary.sessions.length > 0 && (
-                              <button
-                                onClick={() => toggleMemberExpand(member.id)}
-                                className="flex h-8 w-8 items-center justify-center rounded-xl bg-card shadow-neu-sm hover:shadow-neu-inner text-text-secondary"
-                                title="View bill sessions"
-                              >
-                                {isExpanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
-                              </button>
+                            {owes > 0 ? (
+                              <span className="rounded-xl px-2.5 py-1 text-xs font-bold bg-warning/15 text-warning border border-warning/30 inline-block font-display whitespace-nowrap">
+                                Owes {formatCurrency(owes)} ⏳
+                              </span>
+                            ) : isFullySettled ? (
+                              <span className="rounded-xl px-2.5 py-1 text-xs font-bold bg-success/15 text-success border border-success/30 inline-block whitespace-nowrap">
+                                Settled ✅
+                              </span>
+                            ) : (
+                              <span className="rounded-xl px-2.5 py-1 text-[11px] text-text-secondary bg-card shadow-neu-inner font-medium whitespace-nowrap">
+                                No bills
+                              </span>
                             )}
 
-                            {/* Remove Member */}
                             <button
                               onClick={() => handleRemoveMember(member.id, member.name)}
-                              className="flex h-8 w-8 items-center justify-center rounded-xl text-text-secondary hover:text-danger hover:bg-danger/10 transition-colors"
+                              className="flex h-8 w-8 items-center justify-center rounded-xl text-text-secondary hover:text-danger hover:bg-danger/10 transition-colors shrink-0"
                               title="Remove member"
                             >
                               <Trash2 className="h-4 w-4" />
@@ -848,41 +764,154 @@ export default function GroupMembers() {
                           </div>
                         </div>
 
-                        {/* Expandable Session Breakdown */}
-                        {isExpanded && memberSummary && (
-                          <div className="pt-2.5 border-t border-text-secondary/10 flex flex-col gap-2 animate-in fade-in">
-                            <div className="flex items-center justify-between text-[11px] text-text-secondary font-semibold">
-                              <span>
-                                Billed in {memberSummary.sessions.length} session(s) • Total: {formatCurrency(memberSummary.totalBilled)}
-                              </span>
-                              <span className="text-success font-bold">
-                                Settled: {formatCurrency(memberSummary.totalSettled)}
-                              </span>
+                        {/* Row 2: Contact & WhatsApp (Dedicated non-overlapping row) */}
+                        <div className="sm:pl-[52px]">
+                          {editingMemberId === member.id ? (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <input
+                                type="tel"
+                                value={editingPhoneValue}
+                                onChange={(e) => setEditingPhoneValue(e.target.value)}
+                                placeholder="WhatsApp (e.g. 9876543210)"
+                                className="rounded-xl border-none bg-card p-1.5 px-2.5 text-xs shadow-neu-inner outline-none w-44 font-sans"
+                                autoFocus
+                              />
+                              <button
+                                onClick={() => handleSavePhone(member.id)}
+                                className="flex h-7 w-7 items-center justify-center rounded-lg bg-success text-white hover:opacity-90"
+                                title="Save phone"
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                onClick={() => setEditingMemberId(null)}
+                                className="flex h-7 w-7 items-center justify-center rounded-lg bg-card text-text-secondary hover:text-text-main shadow-neu-sm"
+                                title="Cancel"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-text-secondary">
+                              {member.phone ? (
+                                <>
+                                  <span className="inline-flex items-center gap-1 font-medium text-text-main">
+                                    <Phone className="h-3 w-3 text-success shrink-0" />
+                                    <span>{member.phone}</span>
+                                  </span>
+                                  <button
+                                    onClick={() => {
+                                      if (memberSummary && owes > 0) {
+                                        handleSendMemberWhatsAppReminder(memberSummary);
+                                      } else {
+                                        handleSendWhatsAppGreeting(member);
+                                      }
+                                    }}
+                                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-success hover:underline"
+                                    title={owes > 0 ? 'Send pending bill summary' : 'Open WhatsApp chat'}
+                                  >
+                                    <WhatsAppIcon className="h-3 w-3 text-[#25D366]" />
+                                    <span>WhatsApp</span>
+                                  </button>
+                                  <button
+                                    onClick={() => {
+                                      setEditingMemberId(member.id);
+                                      setEditingPhoneValue(member.phone || '');
+                                    }}
+                                    className="inline-flex items-center gap-1 text-[11px] text-text-secondary hover:text-primary"
+                                    title="Edit WhatsApp number"
+                                  >
+                                    <Edit2 className="h-3 w-3" />
+                                    <span>Edit</span>
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  onClick={() => {
+                                    setEditingMemberId(member.id);
+                                    setEditingPhoneValue('');
+                                  }}
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary hover:underline"
+                                >
+                                  <Phone className="h-3 w-3" />
+                                  <span>+ Add Phone</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Row 3: Financial Summary Strip + Clear Actions to View All Bills */}
+                        {hasSessions && memberSummary && (
+                          <div className="flex flex-col gap-2.5 pt-2 border-t border-text-secondary/10">
+                            <div className="grid grid-cols-3 gap-2 rounded-xl bg-card p-2.5 shadow-neu-inner text-xs">
+                              <div className="min-w-0">
+                                <span className="text-[10px] text-text-secondary block">Total Billed</span>
+                                <span className="font-bold text-text-main font-display truncate block">
+                                  {formatCurrency(memberSummary.totalBilled)}
+                                </span>
+                              </div>
+                              <div className="min-w-0">
+                                <span className="text-[10px] text-text-secondary block">Settled</span>
+                                <span className="font-bold text-success font-display truncate block">
+                                  {formatCurrency(memberSummary.totalSettled)}
+                                </span>
+                              </div>
+                              <div className="min-w-0">
+                                <span className="text-[10px] text-text-secondary block">Pending</span>
+                                <span className={`font-bold font-display truncate block ${owes > 0 ? 'text-warning' : 'text-success'}`}>
+                                  {formatCurrency(owes)}
+                                </span>
+                              </div>
                             </div>
 
-                            <div className="flex flex-col gap-1.5">
-                              {memberSummary.sessions.map((sess) => (
-                                <div
-                                  key={sess.sessionId}
-                                  className="flex items-center justify-between rounded-xl bg-card p-2 px-3 shadow-neu-inner text-xs"
-                                >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={() => toggleMemberExpand(member.id)}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-card px-3 py-1.5 text-xs font-bold text-text-main shadow-neu-sm hover:text-primary hover:shadow-neu-inner-sm transition-all"
+                              >
+                                {isExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                                <span>{isExpanded ? 'Hide Bills' : `Quick View (${memberSummary.sessions.length})`}</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => setActiveMemberDetailsId(member.id)}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-primary/10 px-3 py-1.5 text-xs font-bold text-primary hover:bg-primary/20 transition-all"
+                              >
+                                <Receipt className="h-3.5 w-3.5" />
+                                <span>View All Bills ({memberSummary.sessions.length})</span>
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Row 4: Inline Expandable Session + Itemized Dish Breakdown */}
+                        {isExpanded && memberSummary && (
+                          <div className="pt-2 border-t border-text-secondary/10 flex flex-col gap-2.5 animate-in fade-in">
+                            {memberSummary.sessions.map((sess) => (
+                              <div
+                                key={sess.sessionId}
+                                className="flex flex-col gap-2 rounded-xl bg-card p-3 shadow-neu-inner text-xs"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
                                   <div className="min-w-0 flex-1">
                                     <Link
                                       to={`/sessions/${sess.sessionId}`}
-                                      className="font-bold text-text-main hover:text-primary transition-colors truncate block"
+                                      className="font-bold text-text-main hover:text-primary transition-colors block break-words"
                                     >
-                                      {sess.sessionRestaurant}
+                                      {sess.sessionRestaurant} →
                                     </Link>
-                                    <span className="text-[10px] text-text-secondary">
-                                      {new Date(sess.sessionDate).toLocaleDateString()}
+                                    <span className="text-[10px] text-text-secondary block">
+                                      {new Date(sess.sessionDate).toLocaleDateString()} • Bill total: {formatCurrency(sess.grandTotal)}
                                     </span>
                                   </div>
 
-                                  <div className="flex items-center gap-2.5 shrink-0">
-                                    <span className="font-bold text-primary font-display">
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <span className="font-bold text-primary font-display text-sm">
                                       {formatCurrency(sess.shareAmount)}
                                     </span>
-
                                     <button
                                       onClick={() =>
                                         handleToggleMemberSessionPayment(
@@ -892,7 +921,7 @@ export default function GroupMembers() {
                                           sess.shareAmount
                                         )
                                       }
-                                      className={`rounded-lg px-2 py-0.5 text-[11px] font-bold shadow-neu-sm transition-all ${
+                                      className={`rounded-lg px-2.5 py-1 text-[11px] font-bold shadow-neu-sm transition-all ${
                                         sess.isPaid
                                           ? 'bg-success text-white hover:bg-success/90'
                                           : 'bg-card text-warning shadow-neu-inner hover:bg-warning/15'
@@ -902,8 +931,48 @@ export default function GroupMembers() {
                                     </button>
                                   </div>
                                 </div>
-                              ))}
-                            </div>
+
+                                {sess.items.length > 0 && (
+                                  <div className="flex flex-col gap-1 pt-2 border-t border-text-secondary/10 text-[11px] text-text-secondary">
+                                    {sess.items.map((item) => (
+                                      <div key={item.itemId} className="flex items-center justify-between gap-2">
+                                        <span className="truncate">
+                                          • {item.name}{' '}
+                                          <span className="opacity-75">
+                                            ({item.splitType === 'PORTION'
+                                              ? `${item.portion}/${item.totalPortions}`
+                                              : item.totalPortions > 1
+                                              ? `1/${item.totalPortions} shared`
+                                              : 'solo'})
+                                          </span>
+                                        </span>
+                                        <span className="font-semibold text-text-main shrink-0">
+                                          {formatCurrency(item.shareAmount)}
+                                        </span>
+                                      </div>
+                                    ))}
+                                    {sess.taxShare > 0 && (
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span>• Tax share</span>
+                                        <span className="font-semibold text-text-main">+{formatCurrency(sess.taxShare)}</span>
+                                      </div>
+                                    )}
+                                    {sess.serviceShare > 0 && (
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span>• Service / Tip</span>
+                                        <span className="font-semibold text-text-main">+{formatCurrency(sess.serviceShare)}</span>
+                                      </div>
+                                    )}
+                                    {sess.discountShare > 0 && (
+                                      <div className="flex items-center justify-between gap-2 text-success">
+                                        <span>• Discount</span>
+                                        <span className="font-semibold">-{formatCurrency(sess.discountShare)}</span>
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
                           </div>
                         )}
                       </div>
@@ -936,17 +1005,17 @@ export default function GroupMembers() {
                     <Link
                       key={sess.id}
                       to={`/sessions/${sess.id}`}
-                      className="flex items-center justify-between rounded-2xl bg-card p-4 shadow-neu-sm transition-all hover:shadow-neu-inner-sm"
+                      className="flex items-center justify-between gap-3 rounded-2xl bg-card p-4 shadow-neu-sm transition-all hover:shadow-neu-inner-sm"
                     >
-                      <div className="flex items-center gap-3">
-                        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-card shadow-neu-inner text-primary">
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-card shadow-neu-inner text-primary">
                           <Receipt className="h-5 w-5" />
                         </div>
-                        <div>
-                          <div className="font-semibold text-text-main text-sm">
+                        <div className="min-w-0 flex-1">
+                          <div className="font-semibold text-text-main text-sm truncate">
                             {sess.restaurant_name || 'Restaurant Bill'}
                           </div>
-                          <div className="flex items-center gap-2 text-xs text-text-secondary">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-text-secondary">
                             <span className="flex items-center gap-1">
                               <Calendar className="h-3 w-3" />
                               {new Date(sess.created_at).toLocaleDateString()}
@@ -960,7 +1029,7 @@ export default function GroupMembers() {
                       </div>
 
                       <span
-                        className={`rounded-xl px-3 py-1 text-xs font-bold ${
+                        className={`rounded-xl px-3 py-1 text-xs font-bold shrink-0 ${
                           sess.status === 'COMPLETED'
                             ? 'bg-success/15 text-success'
                             : sess.status === 'LOCKED'
@@ -1085,6 +1154,171 @@ export default function GroupMembers() {
           </div>
 
         </div>
+
+        {/* Modal: Detailed Member All-Bills Statement */}
+        {activeMemberDetailsId && (() => {
+          const detail = groupAnalytics?.members.find((m) => m.memberId === activeMemberDetailsId);
+          if (!detail) return null;
+
+          return (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
+              <div className="w-full max-w-lg rounded-3xl bg-card p-5 sm:p-7 shadow-neu-outer animate-in fade-in zoom-in-95 max-h-[90vh] flex flex-col gap-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-primary/20 to-primary/40 font-brand text-2xl font-bold text-primary">
+                      {detail.name.charAt(0).toUpperCase()}
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-lg sm:text-xl font-bold font-display text-text-main truncate">
+                        {detail.name}&apos;s All Bills
+                      </h3>
+                      <p className="text-xs text-text-secondary">
+                        {detail.sessionsCount} bill session(s) in {group.name}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => setActiveMemberDetailsId(null)}
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-card text-text-secondary hover:text-text-main shadow-neu-sm"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                {/* Member Financial Totals */}
+                <div className="grid grid-cols-3 gap-2.5 rounded-2xl bg-card p-3 shadow-neu-inner text-xs">
+                  <div>
+                    <span className="text-[10px] text-text-secondary block">Total Billed</span>
+                    <span className="font-bold text-text-main font-display text-sm">
+                      {formatCurrency(detail.totalBilled)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-text-secondary block">Settled</span>
+                    <span className="font-bold text-success font-display text-sm">
+                      {formatCurrency(detail.totalSettled)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-text-secondary block">Remaining</span>
+                    <span className={`font-bold font-display text-sm ${detail.totalPending > 0 ? 'text-warning' : 'text-success'}`}>
+                      {formatCurrency(detail.totalPending)}
+                    </span>
+                  </div>
+                </div>
+
+                {detail.totalPending > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleSendMemberWhatsAppReminder(detail)}
+                    className="flex items-center justify-center gap-2 rounded-2xl bg-success/10 border border-success/30 py-2.5 px-4 text-xs font-bold text-success hover:bg-success/15 transition-colors"
+                  >
+                    <WhatsAppIcon className="h-4 w-4 text-[#25D366]" />
+                    <span>Send Pending Summary on WhatsApp ({formatCurrency(detail.totalPending)})</span>
+                  </button>
+                )}
+
+                {/* Scrollable Sessions + Itemized Dishes List */}
+                <div className="flex flex-col gap-3 overflow-y-auto pr-1 flex-1">
+                  {detail.sessions.length === 0 ? (
+                    <div className="rounded-2xl bg-card p-6 text-center shadow-neu-inner text-xs text-text-secondary">
+                      No bill sessions recorded for {detail.name} yet.
+                    </div>
+                  ) : (
+                    detail.sessions.map((sess) => (
+                      <div
+                        key={sess.sessionId}
+                        className="rounded-2xl bg-card p-4 shadow-neu-sm flex flex-col gap-2.5 text-xs"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <Link
+                              to={`/sessions/${sess.sessionId}`}
+                              className="font-bold text-sm text-text-main hover:text-primary transition-colors block break-words"
+                            >
+                              {sess.sessionRestaurant} →
+                            </Link>
+                            <span className="text-[11px] text-text-secondary">
+                              {new Date(sess.sessionDate).toLocaleDateString()} • Bill Total: {formatCurrency(sess.grandTotal)}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="font-bold text-base text-primary font-display">
+                              {formatCurrency(sess.shareAmount)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleToggleMemberSessionPayment(
+                                  sess.participantId,
+                                  sess.isPaid,
+                                  sess.sessionId,
+                                  sess.shareAmount
+                                )
+                              }
+                              className={`rounded-xl px-2.5 py-1 text-[11px] font-bold shadow-neu-sm transition-all ${
+                                sess.isPaid
+                                  ? 'bg-success text-white hover:bg-success/90'
+                                  : 'bg-card text-warning shadow-neu-inner hover:bg-warning/15'
+                              }`}
+                            >
+                              {sess.isPaid ? 'Paid ✅' : 'Paid?'}
+                            </button>
+                          </div>
+                        </div>
+
+                        {sess.items.length > 0 ? (
+                          <div className="flex flex-col gap-1.5 pt-2 border-t border-text-secondary/10 text-[11px] text-text-secondary">
+                            {sess.items.map((item) => (
+                              <div key={item.itemId} className="flex items-center justify-between gap-2">
+                                <span className="min-w-0 break-words">
+                                  • {item.name}{' '}
+                                  <span className="opacity-75">
+                                    ({item.splitType === 'PORTION'
+                                      ? `${item.portion}/${item.totalPortions} qty`
+                                      : item.totalPortions > 1
+                                      ? `shared 1/${item.totalPortions}`
+                                      : 'solo'})
+                                  </span>
+                                </span>
+                                <span className="font-semibold text-text-main shrink-0">
+                                  {formatCurrency(item.shareAmount)}
+                                </span>
+                              </div>
+                            ))}
+                            {sess.taxShare > 0 && (
+                              <div className="flex items-center justify-between gap-2 pt-1 border-t border-text-secondary/5">
+                                <span>• Tax share</span>
+                                <span className="font-semibold text-text-main">+{formatCurrency(sess.taxShare)}</span>
+                              </div>
+                            )}
+                            {sess.serviceShare > 0 && (
+                              <div className="flex items-center justify-between gap-2">
+                                <span>• Service / Tip</span>
+                                <span className="font-semibold text-text-main">+{formatCurrency(sess.serviceShare)}</span>
+                              </div>
+                            )}
+                            {sess.discountShare > 0 && (
+                              <div className="flex items-center justify-between gap-2 text-success">
+                                <span>• Discount</span>
+                                <span className="font-semibold">-{formatCurrency(sess.discountShare)}</span>
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <p className="text-[11px] text-text-secondary italic pt-1 border-t border-text-secondary/10">
+                            No itemized dishes recorded (split equally from session total).
+                          </p>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Modal: Ask for Session Name when Starting Session */}
         {isStartSessionModalOpen && (

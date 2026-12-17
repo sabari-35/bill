@@ -39,6 +39,7 @@ export default function CreateSession() {
   const [pendingNewMembers, setPendingNewMembers] = useState<PendingMember[]>([]);
   const [hostDisplayName, setHostDisplayName] = useState<string>('Host (Me)');
   const [hostUpiDefault, setHostUpiDefault] = useState<string>('host@upi');
+  const [hostQrDefault, setHostQrDefault] = useState<string | null>(null);
 
   // Quick new member
   const [newMemberName, setNewMemberName] = useState('');
@@ -63,7 +64,12 @@ export default function CreateSession() {
         }
         if (!active) return;
 
-        setHostDisplayName(user.user_metadata?.name || user.email?.split('@')[0] || 'Host (Me)');
+        setHostDisplayName(
+          user.user_metadata?.full_name ||
+            user.user_metadata?.name ||
+            user.email?.split('@')[0] ||
+            'Host (Me)'
+        );
 
         const [groupsRes, profileRes] = await Promise.all([
           supabase
@@ -73,7 +79,7 @@ export default function CreateSession() {
             .order('created_at', { ascending: false }),
           supabase
             .from('profiles')
-            .select('upi_id')
+            .select('upi_id, upi_qr_url')
             .eq('id', user.id)
             .single(),
         ]);
@@ -85,6 +91,9 @@ export default function CreateSession() {
 
         if (profileRes.data?.upi_id) {
           setHostUpiDefault(profileRes.data.upi_id);
+        }
+        if (profileRes.data?.upi_qr_url) {
+          setHostQrDefault(profileRes.data.upi_qr_url);
         }
 
         if (preselectedGroupId) {
@@ -309,6 +318,7 @@ export default function CreateSession() {
             grand_total: 0,
             tax_percent: 5.0,
             host_upi_id: hostUpiDefault,
+            host_qr_url: hostQrDefault,
           },
         ])
         .select()

@@ -2,20 +2,21 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import Layout from '../components/Layout';
+import Toast from '../components/Toast';
 import { 
   formatCurrency, 
   toPaise, 
-  fromPaise, 
-  generateUpiUrl, 
+  UPI_APP_OPEN_URL,
   getQrCodeImageUrl,
-  generateWhatsAppUrl
+  generateWhatsAppUrl,
+  compressQrImageToDataUrl,
+  downloadQrImage
 } from '../lib/utils';
 import {
   ArrowLeft,
   Plus,
   Trash2,
   Users,
-  CheckCircle2,
   QrCode,
   Copy,
   ExternalLink,
@@ -29,7 +30,11 @@ import {
   Sliders,
   ChevronDown,
   ChevronUp,
-  Minus
+  Minus,
+  Download,
+  Upload,
+  Smartphone,
+  Edit2
 } from 'lucide-react';
 
 interface SessionData {
@@ -48,6 +53,7 @@ interface SessionData {
   round_off: number;
   grand_total: number;
   host_upi_id?: string | null;
+  host_qr_url?: string | null;
   created_at: string;
   groups?: {
     name: string;
@@ -116,6 +122,9 @@ export default function SessionWorkspace() {
 
   // Host UPI configuration (restored from database)
   const [hostUpiId, setHostUpiId] = useState<string>('host@upi');
+  const [hostQrUrl, setHostQrUrl] = useState<string | null>(null);
+  const [uploadingQr, setUploadingQr] = useState(false);
+  const qrFileInputRef = useRef<HTMLInputElement>(null);
 
   // Modal states
   const [isAddItemOpen, setIsAddItemOpen] = useState(false);
@@ -146,6 +155,16 @@ export default function SessionWorkspace() {
   // Edit Split on Existing Item Modal
   const [editingSplitItem, setEditingSplitItem] = useState<Item | null>(null);
   const [editingPortions, setEditingPortions] = useState<{ [participantId: string]: number }>({});
+  const [editSplitMode, setEditSplitMode] = useState<'EQUAL' | 'PORTIONS'>('EQUAL');
+
+  // Edit Existing Item (Name, Unit Price, Bought Quantity) Modal
+  const [editingItem, setEditingItem] = useState<Item | null>(null);
+  const [editItemName, setEditItemName] = useState('');
+  const [editItemPrice, setEditItemPrice] = useState('');
+  const [editItemQty, setEditItemQty] = useState(1);
+  const [savingItemEdit, setSavingItemEdit] = useState(false);
+
+  const toastTimerRef = useRef<number | null>(null);
 
   // Super-fast parallel query execution (runs strictly on sessionId change, no infinite loops)
   const loadSessionData = useCallback(async () => {
@@ -179,17 +198,23 @@ export default function SessionWorkspace() {
       }
 
       let resolvedUpi = sessData.host_upi_id || 'host@upi';
-      if ((!sessData.host_upi_id || sessData.host_upi_id === 'host@upi') && userRes.data?.user) {
+      let resolvedQr = sessData.host_qr_url || null;
+
+      if (userRes.data?.user && ((!sessData.host_upi_id || sessData.host_upi_id === 'host@upi') || !resolvedQr)) {
         const { data: profile } = await supabase
           .from('profiles')
-          .select('upi_id')
+          .select('upi_id, upi_qr_url')
           .eq('id', userRes.data.user.id)
           .single();
-        if (profile?.upi_id) {
+        if (profile?.upi_id && (!sessData.host_upi_id || sessData.host_upi_id === 'host@upi')) {
           resolvedUpi = profile.upi_id;
+        }
+        if (profile?.upi_qr_url && !resolvedQr) {
+          resolvedQr = profile.upi_qr_url;
         }
       }
       setHostUpiId(resolvedUpi);
+      setHostQrUrl(resolvedQr);
       dbLoadedRef.current = true;
 
       if (partRes.error) throw partRes.error;
@@ -227,7 +252,8 @@ export default function SessionWorkspace() {
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3000);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 3000);
   };
 
   // Helper: map item allocations
@@ -375,7 +401,8 @@ export default function SessionWorkspace() {
       session.service_charge !== calculatedServiceCharge ||
       session.discount !== calculatedDiscount ||
       session.grand_total !== calculatedGrandTotal ||
-      (session.host_upi_id || 'host@upi') !== cleanUpi;
+      (session.host_upi_id || 'host@upi') !== cleanUpi ||
+      (session.host_qr_url || null) !== (hostQrUrl || null);
 
     if (!hasChanged) return;
 
@@ -391,6 +418,7 @@ export default function SessionWorkspace() {
             discount: calculatedDiscount,
             grand_total: calculatedGrandTotal,
             host_upi_id: cleanUpi,
+            host_qr_url: hostQrUrl,
           })
           .eq('id', sessionId);
 
@@ -406,6 +434,7 @@ export default function SessionWorkspace() {
                   discount: calculatedDiscount,
                   grand_total: calculatedGrandTotal,
                   host_upi_id: cleanUpi,
+                  host_qr_url: hostQrUrl,
                 }
               : null
           );
@@ -433,6 +462,7 @@ export default function SessionWorkspace() {
     calculatedDiscount,
     calculatedGrandTotal,
     hostUpiId,
+    hostQrUrl,
   ]);
 
   // Input change handlers with sanitization
@@ -453,6 +483,63 @@ export default function SessionWorkspace() {
   const handleDiscountChange = (val: number) => {
     const safeVal = Number.isNaN(val) ? 0 : Math.max(0, val);
     setDiscountRupees(safeVal);
+  };
+
+  // Upload Host's real UPI QR image and save directly to DB (sessions & profiles)
+  const handleUploadHostQr = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !sessionId) return;
+
+    setUploadingQr(true);
+    try {
+      const dataUrl = await compressQrImageToDataUrl(file, 600);
+
+      const { error: sessErr } = await supabase
+        .from('sessions')
+        .update({ host_qr_url: dataUrl })
+        .eq('id', sessionId);
+      if (sessErr) throw sessErr;
+
+      if (session?.host_id) {
+        await supabase
+          .from('profiles')
+          .update({ upi_qr_url: dataUrl })
+          .eq('id', session.host_id);
+      }
+
+      setHostQrUrl(dataUrl);
+      setSession((prev) => (prev ? { ...prev, host_qr_url: dataUrl } : null));
+      showToast('Host UPI QR image saved! ✅');
+    } catch (err: any) {
+      alert(`Failed to upload QR image: ${err.message}`);
+    } finally {
+      setUploadingQr(false);
+      if (qrFileInputRef.current) qrFileInputRef.current.value = '';
+    }
+  };
+
+  const handleRemoveHostQr = async () => {
+    if (!sessionId) return;
+    try {
+      const { error: sessErr } = await supabase
+        .from('sessions')
+        .update({ host_qr_url: null })
+        .eq('id', sessionId);
+      if (sessErr) throw sessErr;
+
+      if (session?.host_id) {
+        await supabase
+          .from('profiles')
+          .update({ upi_qr_url: null })
+          .eq('id', session.host_id);
+      }
+
+      setHostQrUrl(null);
+      setSession((prev) => (prev ? { ...prev, host_qr_url: null } : null));
+      showToast('Host UPI QR removed.');
+    } catch (err: any) {
+      alert(`Failed to remove QR image: ${err.message}`);
+    }
   };
 
   // Generate personalized WhatsApp message for a diner
@@ -630,11 +717,18 @@ export default function SessionWorkspace() {
         return;
       }
       const totalAssignedPortions = activeEntries.reduce((sum, entry) => sum + entry[1], 0);
+      if (splitMode === 'PORTIONS' && totalAssignedPortions > safeQty) {
+        alert(`Total portions eaten (${totalAssignedPortions}) cannot exceed bought quantity (${safeQty}).`);
+        return;
+      }
       pendingAllocations = activeEntries.map(([pId, qty]) => ({
         participant_id: pId,
-        quantity: qty,
+        quantity: splitMode === 'PORTIONS' ? qty : 1,
         split_type: splitMode === 'PORTIONS' ? 'PORTION' : 'EQUAL',
-        allocated_amount: Math.round((totalPricePaise * qty) / Math.max(1, totalAssignedPortions)),
+        allocated_amount: Math.round(
+          (totalPricePaise * (splitMode === 'PORTIONS' ? qty : 1)) /
+            Math.max(1, splitMode === 'PORTIONS' ? totalAssignedPortions : activeEntries.length)
+        ),
       }));
     }
 
@@ -683,6 +777,103 @@ export default function SessionWorkspace() {
     }
   };
 
+  // Open Edit Item (Name, Unit Price, Ordered Quantity) modal
+  const handleOpenEditItem = (item: Item) => {
+    setEditingItem(item);
+    setEditItemName(item.name);
+    setEditItemPrice((item.unit_price / 100).toFixed(item.unit_price % 100 === 0 ? 0 : 2));
+    setEditItemQty(Math.max(1, item.ordered_quantity || 1));
+  };
+
+  // Save edited item price/name/qty & recalculate allocation amounts
+  const handleSaveEditItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingItem || !editItemName.trim()) return;
+
+    const unitPricePaise = toPaise(editItemPrice);
+    if (unitPricePaise <= 0) {
+      alert('Please enter a valid price greater than 0.');
+      return;
+    }
+
+    const safeQty = Math.max(1, editItemQty);
+    const totalPricePaise = unitPricePaise * safeQty;
+    const itemAllocs = allocationsByItem.get(editingItem.id) || [];
+    const isPortionSplit = itemAllocs.some((a) => a.split_type === 'PORTION');
+    const assignedPortions = itemAllocs.reduce((sum, a) => sum + (a.quantity || 1), 0);
+
+    if (isPortionSplit && assignedPortions > safeQty) {
+      alert(
+        `Currently ${assignedPortions} portions are assigned as eaten, which exceeds ${safeQty} bought. Please lower Portions first or set bought quantity to at least ${assignedPortions}.`
+      );
+      return;
+    }
+
+    setSavingItemEdit(true);
+    try {
+      const { data: updatedItem, error: itemErr } = await supabase
+        .from('items')
+        .update({
+          name: editItemName.trim(),
+          ordered_quantity: safeQty,
+          unit_price: unitPricePaise,
+          total_price: totalPricePaise,
+        })
+        .eq('id', editingItem.id)
+        .select()
+        .single();
+
+      if (itemErr) throw itemErr;
+
+      if (itemAllocs.length > 0 && assignedPortions > 0) {
+        await Promise.all(
+          itemAllocs.map((a) =>
+            supabase
+              .from('item_allocations')
+              .update({
+                allocated_amount: Math.round((totalPricePaise * (a.quantity || 1)) / assignedPortions),
+              })
+              .eq('id', a.id)
+          )
+        );
+      }
+
+      setItems((prev) =>
+        prev.map((i) =>
+          i.id === editingItem.id
+            ? updatedItem || {
+                ...i,
+                name: editItemName.trim(),
+                ordered_quantity: safeQty,
+                unit_price: unitPricePaise,
+                total_price: totalPricePaise,
+              }
+            : i
+        )
+      );
+
+      if (assignedPortions > 0) {
+        setAllocations((prev) =>
+          prev.map((a) =>
+            a.item_id === editingItem.id
+              ? {
+                  ...a,
+                  allocated_amount: Math.round((totalPricePaise * (a.quantity || 1)) / assignedPortions),
+                }
+              : a
+          )
+        );
+      }
+
+      setEditingItem(null);
+      showToast(`${editItemName.trim()} updated!`);
+    } catch (err: any) {
+      alert(`Error updating item: ${err.message}`);
+    } finally {
+      setSavingItemEdit(false);
+    }
+  };
+
   // Open Edit Split modal for an existing item
   const handleOpenEditSplit = (item: Item) => {
     setEditingSplitItem(item);
@@ -694,6 +885,14 @@ export default function SessionWorkspace() {
       portMap[p.id] = match ? (match.quantity || 1) : 0;
     });
 
+    const hasPortionAlloc = itemAllocs.some((a) => a.split_type === 'PORTION' || (a.quantity || 1) > 1);
+    const totalAssigned = itemAllocs.reduce((sum, a) => sum + (a.quantity || 1), 0);
+    const initialMode: 'EQUAL' | 'PORTIONS' =
+      hasPortionAlloc || (item.ordered_quantity > 1 && totalAssigned <= item.ordered_quantity)
+        ? 'PORTIONS'
+        : 'EQUAL';
+
+    setEditSplitMode(initialMode);
     setEditingPortions(portMap);
   };
 
@@ -708,6 +907,14 @@ export default function SessionWorkspace() {
         return;
       }
 
+      const boughtQty = Math.max(1, editingSplitItem.ordered_quantity || 1);
+      const rawTotalPortions = activeEntries.reduce((sum, entry) => sum + entry[1], 0);
+
+      if (editSplitMode === 'PORTIONS' && rawTotalPortions > boughtQty) {
+        alert(`Total portions eaten (${rawTotalPortions}) cannot exceed bought quantity (${boughtQty}).`);
+        return;
+      }
+
       // Delete old allocations for this item
       const { error: delErr } = await supabase
         .from('item_allocations')
@@ -715,14 +922,17 @@ export default function SessionWorkspace() {
         .eq('item_id', editingSplitItem.id);
       if (delErr) throw delErr;
 
-      const totalPortions = activeEntries.reduce((sum, entry) => sum + entry[1], 0);
-      const newRows = activeEntries.map(([pId, qty]) => ({
-        item_id: editingSplitItem.id,
-        participant_id: pId,
-        quantity: qty,
-        split_type: qty > 1 ? 'PORTION' : 'EQUAL',
-        allocated_amount: Math.round((editingSplitItem.total_price * qty) / totalPortions),
-      }));
+      const effectiveTotal = editSplitMode === 'PORTIONS' ? rawTotalPortions : activeEntries.length;
+      const newRows = activeEntries.map(([pId, qty]) => {
+        const finalQty = editSplitMode === 'PORTIONS' ? qty : 1;
+        return {
+          item_id: editingSplitItem.id,
+          participant_id: pId,
+          quantity: finalQty,
+          split_type: editSplitMode === 'PORTIONS' ? 'PORTION' : 'EQUAL',
+          allocated_amount: Math.round((editingSplitItem.total_price * finalQty) / effectiveTotal),
+        };
+      });
 
       const { data, error } = await supabase.from('item_allocations').insert(newRows).select();
       if (error) throw error;
@@ -770,7 +980,13 @@ export default function SessionWorkspace() {
 
         setAllocations((prev) => prev.filter((a) => a.id !== existing.id));
       } else {
-        const totalQty = itemAllocs.reduce((sum, a) => sum + (a.quantity || 1), 0) + 1;
+        const isPortionItem = itemAllocs.some((a) => a.split_type === 'PORTION');
+        const currentQty = itemAllocs.reduce((sum, a) => sum + (a.quantity || 1), 0);
+        if (isPortionItem && item && currentQty + 1 > (item.ordered_quantity || 1)) {
+          showToast(`All ${item.ordered_quantity} bought units already assigned! Use Portions to adjust.`);
+          return;
+        }
+        const totalQty = currentQty + 1;
         const shareAmount = item ? Math.round(item.total_price / totalQty) : 0;
 
         const { data, error } = await supabase
@@ -937,12 +1153,7 @@ export default function SessionWorkspace() {
     <Layout>
       <div className="flex flex-col gap-6 pt-2 pb-16">
         {/* Toast Alert */}
-        {toastMessage && (
-          <div className="fixed top-20 right-6 z-50 flex items-center gap-2 rounded-2xl bg-card px-5 py-3 text-sm font-semibold text-text-main shadow-neu-outer border border-primary/20 animate-bounce">
-            <CheckCircle2 className="h-4 w-4 text-primary" />
-            {toastMessage}
-          </div>
-        )}
+        <Toast message={toastMessage} onClose={() => setToastMessage(null)} />
 
         {/* Top Header Bar */}
         <div className="flex flex-wrap items-center justify-between gap-4">
@@ -1159,15 +1370,23 @@ export default function SessionWorkspace() {
                         className="flex flex-col gap-3 rounded-2xl bg-card p-4 shadow-neu-sm transition-all hover:shadow-neu-inner-sm"
                       >
                         {/* Item Row Top */}
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-3">
-                            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10 text-primary font-bold">
+                        <div className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-2.5">
+                          <div className="flex items-start gap-3 min-w-0 flex-1">
+                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary font-bold">
                               {item.ordered_quantity}x
                             </div>
-                            <div>
-                              <div className="font-bold text-text-main text-base">{item.name}</div>
-                              <div className="text-xs text-text-secondary flex items-center gap-2">
-                                <span>{formatCurrency(item.unit_price)} each</span>
+                            <div className="min-w-0 flex-1">
+                              <div className="font-bold text-text-main text-base break-words">{item.name}</div>
+                              <div className="text-xs text-text-secondary flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenEditItem(item)}
+                                  className="inline-flex items-center gap-1 hover:text-primary transition-colors underline decoration-dotted underline-offset-2"
+                                  title="Click to edit price or quantity"
+                                >
+                                  <span>{formatCurrency(item.unit_price)} each</span>
+                                  <Edit2 className="h-3 w-3" />
+                                </button>
                                 <span>•</span>
                                 <span className="font-semibold text-primary font-display">
                                   {formatCurrency(item.total_price)}
@@ -1181,7 +1400,16 @@ export default function SessionWorkspace() {
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-1">
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              onClick={() => handleOpenEditItem(item)}
+                              className="flex items-center gap-1 rounded-xl bg-card px-2.5 py-1.5 text-xs font-semibold text-text-secondary hover:text-primary shadow-neu-sm hover:shadow-neu-inner-sm transition-all"
+                              title="Edit Name, Price, or Bought Qty"
+                            >
+                              <Edit2 className="h-3.5 w-3.5" />
+                              <span className="hidden sm:inline">Edit</span>
+                            </button>
+
                             <button
                               onClick={() => handleOpenEditSplit(item)}
                               className="flex items-center gap-1 rounded-xl bg-card px-2.5 py-1.5 text-xs font-semibold text-text-secondary hover:text-primary shadow-neu-sm hover:shadow-neu-inner-sm transition-all"
@@ -1497,21 +1725,99 @@ export default function SessionWorkspace() {
               </div>
             </div>
 
-            {/* Host UPI Setting */}
-            <div className="rounded-3xl bg-card p-5 sm:p-6 shadow-neu-inner flex flex-col gap-2.5">
-              <label className="text-xs font-bold text-text-main flex items-center gap-1.5">
-                <DollarSign className="h-3.5 w-3.5 text-primary" />
-                Host Receiving UPI ID:
-              </label>
-              <input
-                type="text"
-                value={hostUpiId}
-                onChange={(e) => handleUpdateHostUpi(e.target.value)}
-                placeholder="yourname@okhdfcbank"
-                className="w-full rounded-2xl border-none bg-card p-3 text-xs shadow-neu-outer outline-none font-semibold text-text-main focus:ring-1 focus:ring-primary/40 transition-all"
-              />
+            {/* Host UPI & QR Image Setting */}
+            <div className="rounded-3xl bg-card p-5 sm:p-6 shadow-neu-inner flex flex-col gap-3.5">
+              <div className="flex flex-col gap-2">
+                <label className="text-xs font-bold text-text-main flex items-center gap-1.5">
+                  <DollarSign className="h-3.5 w-3.5 text-primary" />
+                  Host Receiving UPI ID:
+                </label>
+                <input
+                  type="text"
+                  value={hostUpiId}
+                  onChange={(e) => handleUpdateHostUpi(e.target.value)}
+                  placeholder="yourname@okhdfcbank"
+                  className="w-full rounded-2xl border-none bg-card p-3 text-xs shadow-neu-outer outline-none font-semibold text-text-main focus:ring-1 focus:ring-primary/40 transition-all"
+                />
+              </div>
+
+              {/* Host Real UPI QR Upload (Replaces dynamic payment QR so UPI apps never reject) */}
+              <div className="flex flex-col gap-2 pt-2 border-t border-text-secondary/10">
+                <label className="text-xs font-bold text-text-main flex items-center justify-between">
+                  <span className="flex items-center gap-1.5">
+                    <QrCode className="h-3.5 w-3.5 text-primary" />
+                    Host UPI QR Image:
+                  </span>
+                  {hostQrUrl && (
+                    <span className="text-[10px] font-bold text-success">Saved in DB ✅</span>
+                  )}
+                </label>
+
+                <input
+                  ref={qrFileInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleUploadHostQr}
+                  className="hidden"
+                />
+
+                {hostQrUrl ? (
+                  <div className="flex flex-col items-center gap-3 rounded-2xl bg-card p-3.5 shadow-neu-outer">
+                    <div className="p-2 rounded-xl bg-white shadow-neu-inner">
+                      <img
+                        src={hostQrUrl}
+                        alt="Host UPI QR"
+                        className="h-36 w-36 object-contain"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2 w-full">
+                      <button
+                        type="button"
+                        onClick={() => downloadQrImage(hostQrUrl, 'host-upi-qr.png')}
+                        className="flex items-center gap-1 rounded-xl bg-card px-3 py-1.5 text-[11px] font-bold text-primary shadow-neu-sm hover:shadow-neu-inner-sm"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        Download
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => qrFileInputRef.current?.click()}
+                        disabled={uploadingQr}
+                        className="flex items-center gap-1 rounded-xl bg-card px-3 py-1.5 text-[11px] font-bold text-text-main shadow-neu-sm hover:shadow-neu-inner-sm"
+                      >
+                        <Upload className="h-3.5 w-3.5" />
+                        {uploadingQr ? 'Saving...' : 'Change QR'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleRemoveHostQr}
+                        className="flex items-center gap-1 rounded-xl bg-card px-3 py-1.5 text-[11px] font-bold text-danger shadow-neu-sm hover:shadow-neu-inner-sm"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Remove
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => qrFileInputRef.current?.click()}
+                    disabled={uploadingQr}
+                    className="flex flex-col items-center justify-center gap-1.5 rounded-2xl border-2 border-dashed border-primary/30 bg-card p-4 text-center shadow-neu-outer hover:border-primary/60 transition-all"
+                  >
+                    <Upload className="h-5 w-5 text-primary" />
+                    <span className="text-xs font-bold text-text-main">
+                      {uploadingQr ? 'Uploading QR...' : 'Upload Your GPay / PhonePe / Paytm QR'}
+                    </span>
+                    <span className="text-[10px] text-text-secondary">
+                      Diners can download &amp; scan your real bank QR without payment errors.
+                    </span>
+                  </button>
+                )}
+              </div>
+
               <span className="text-[11px] text-text-secondary leading-relaxed">
-                Stored directly in database. Included in every WhatsApp message & UPI QR code for diners to pay you.
+                Stored directly in database. Shown to every diner on the guest bill view.
               </span>
             </div>
 
@@ -1764,7 +2070,13 @@ export default function SessionWorkspace() {
 
                     <button
                       type="button"
-                      onClick={() => setSplitMode('PORTIONS')}
+                      onClick={() => {
+                        setSplitMode('PORTIONS');
+                        const total = Object.values(dinerPortions).reduce((s, v) => s + (v || 0), 0);
+                        if (total > newItemQty) {
+                          setDinerPortions({});
+                        }
+                      }}
                       className={`rounded-xl py-2 px-2 text-xs font-bold transition-all ${
                         splitMode === 'PORTIONS'
                           ? 'bg-primary text-white shadow-neu-sm'
@@ -1846,41 +2158,84 @@ export default function SessionWorkspace() {
                 )}
 
                 {/* Mode 2: By Portions / Quantities */}
-                {splitMode === 'PORTIONS' && (
-                  <div className="flex flex-col gap-2 rounded-2xl bg-card p-3.5 shadow-neu-inner max-h-52 overflow-y-auto">
-                    <span className="text-xs font-bold text-text-secondary">
-                      Specify exact portions eaten by each person:
-                    </span>
+                {splitMode === 'PORTIONS' && (() => {
+                  const assignedPortionSum = Object.values(dinerPortions).reduce((s, v) => s + (v || 0), 0);
+                  const isOverBought = assignedPortionSum > newItemQty;
+                  const remainingPortions = Math.max(0, newItemQty - assignedPortionSum);
 
-                    <div className="flex flex-col gap-2 pt-1">
-                      {participants.map((p) => {
-                        const qty = dinerPortions[p.id] || 0;
-                        return (
-                          <div key={p.id} className="flex items-center justify-between text-xs bg-card p-2 rounded-xl shadow-neu-sm">
-                            <span className="font-semibold text-text-main">{p.group_members.name}</span>
-                            <div className="flex items-center gap-2">
-                              <button
-                                type="button"
-                                onClick={() => setDinerPortions((prev) => ({ ...prev, [p.id]: Math.max(0, qty - 1) }))}
-                                className="h-6 w-6 rounded-lg bg-card shadow-neu-sm hover:shadow-neu-inner-sm flex items-center justify-center font-bold"
-                              >
-                                -
-                              </button>
-                              <span className="font-bold text-sm text-primary w-6 text-center">{qty}</span>
-                              <button
-                                type="button"
-                                onClick={() => setDinerPortions((prev) => ({ ...prev, [p.id]: qty + 1 }))}
-                                className="h-6 w-6 rounded-lg bg-card shadow-neu-sm hover:shadow-neu-inner-sm flex items-center justify-center font-bold"
-                              >
-                                +
-                              </button>
+                  return (
+                    <div className="flex flex-col gap-2 rounded-2xl bg-card p-3.5 shadow-neu-inner max-h-60 overflow-y-auto">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-bold text-text-secondary">
+                          Eaten portions (max {newItemQty} bought):
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`rounded-lg px-2 py-0.5 text-[11px] font-bold ${
+                              isOverBought
+                                ? 'bg-danger/15 text-danger'
+                                : assignedPortionSum === newItemQty
+                                ? 'bg-success/15 text-success'
+                                : 'bg-primary/10 text-primary'
+                            }`}
+                          >
+                            {assignedPortionSum} / {newItemQty} eaten
+                            {!isOverBought && remainingPortions > 0 ? ` (${remainingPortions} left)` : ''}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setDinerPortions({})}
+                            className="text-[11px] font-semibold text-text-secondary hover:text-primary underline"
+                          >
+                            Reset
+                          </button>
+                        </div>
+                      </div>
+
+                      {isOverBought && (
+                        <div className="rounded-xl bg-danger/10 border border-danger/30 px-2.5 py-1.5 text-[11px] font-semibold text-danger">
+                          Eaten ({assignedPortionSum}) exceeds bought ({newItemQty}). Reduce portions or increase Total Quantity.
+                        </div>
+                      )}
+
+                      <div className="flex flex-col gap-2 pt-1">
+                        {participants.map((p) => {
+                          const qty = dinerPortions[p.id] || 0;
+                          const canIncrement = assignedPortionSum < newItemQty;
+                          return (
+                            <div key={p.id} className="flex items-center justify-between text-xs bg-card p-2 rounded-xl shadow-neu-sm">
+                              <span className="font-semibold text-text-main truncate pr-2">{p.group_members.name}</span>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={qty <= 0}
+                                  onClick={() => setDinerPortions((prev) => ({ ...prev, [p.id]: Math.max(0, qty - 1) }))}
+                                  className="h-6 w-6 rounded-lg bg-card shadow-neu-sm hover:shadow-neu-inner-sm flex items-center justify-center font-bold disabled:opacity-40"
+                                >
+                                  -
+                                </button>
+                                <span className="font-bold text-sm text-primary w-6 text-center">{qty}</span>
+                                <button
+                                  type="button"
+                                  disabled={!canIncrement}
+                                  onClick={() =>
+                                    setDinerPortions((prev) =>
+                                      assignedPortionSum >= newItemQty ? prev : { ...prev, [p.id]: qty + 1 }
+                                    )
+                                  }
+                                  className="h-6 w-6 rounded-lg bg-card shadow-neu-sm hover:shadow-neu-inner-sm flex items-center justify-center font-bold disabled:opacity-40 disabled:cursor-not-allowed"
+                                  title={canIncrement ? 'Add 1 portion' : `Max ${newItemQty} bought reached`}
+                                >
+                                  +
+                                </button>
+                              </div>
                             </div>
-                          </div>
-                        );
-                      })}
+                          );
+                        })}
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {/* Mode 3: Solo / 1 Diner */}
                 {splitMode === 'SOLO' && (
@@ -1909,8 +2264,14 @@ export default function SessionWorkspace() {
 
                 <button
                   type="submit"
-                  disabled={addingItem || !newItemName.trim() || !newItemPrice}
-                  className="mt-2 rounded-2xl bg-primary py-3.5 text-sm font-bold text-white shadow-neu-sm hover:bg-primary-hover disabled:opacity-50"
+                  disabled={
+                    addingItem ||
+                    !newItemName.trim() ||
+                    !newItemPrice ||
+                    (splitMode === 'PORTIONS' &&
+                      Object.values(dinerPortions).reduce((s, v) => s + (v || 0), 0) > newItemQty)
+                  }
+                  className="mt-2 rounded-2xl bg-primary py-3.5 text-sm font-bold text-white shadow-neu-sm hover:bg-primary-hover disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {addingItem ? 'Adding Dish...' : 'Add to Bill'}
                 </button>
@@ -1919,81 +2280,290 @@ export default function SessionWorkspace() {
           </div>
         )}
 
-        {/* Modal: Edit Split on an Existing Dish */}
-        {editingSplitItem && (
+        {/* Modal: Edit Existing Dish (Name, Unit Price, Bought Quantity) */}
+        {editingItem && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
             <div className="w-full max-w-md rounded-3xl bg-card p-6 sm:p-8 shadow-neu-outer animate-in fade-in zoom-in-95 max-h-[90vh] overflow-y-auto">
               <div className="flex items-center justify-between mb-4">
                 <div>
-                  <h3 className="text-lg font-bold font-display text-text-main">
-                    Edit Split: {editingSplitItem.name}
-                  </h3>
+                  <h3 className="text-xl font-bold font-display text-text-main">Edit Dish &amp; Price</h3>
                   <p className="text-xs text-text-secondary">
-                    Total: {formatCurrency(editingSplitItem.total_price)}
+                    Update unit price, dish name, or bought quantity
                   </p>
                 </div>
-
                 <button
-                  onClick={() => setEditingSplitItem(null)}
+                  onClick={() => setEditingItem(null)}
                   className="flex h-8 w-8 items-center justify-center rounded-xl bg-card text-text-secondary hover:text-text-main shadow-neu-sm"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
 
-              <div className="flex flex-col gap-2.5">
-                <span className="text-xs font-bold text-text-secondary">
-                  Assign portions / consumption for each person:
-                </span>
-
-                <div className="flex flex-col gap-2 max-h-60 overflow-y-auto pr-1">
-                  {participants.map((p) => {
-                    const qty = editingPortions[p.id] || 0;
-                    return (
-                      <div key={p.id} className="flex items-center justify-between text-xs bg-card p-3 rounded-2xl shadow-neu-sm">
-                        <span className="font-bold text-text-main">{p.group_members.name}</span>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setEditingPortions((prev) => ({ ...prev, [p.id]: Math.max(0, qty - 1) }))}
-                            className="h-7 w-7 rounded-lg bg-card shadow-neu-sm hover:shadow-neu-inner-sm flex items-center justify-center font-bold"
-                          >
-                            <Minus className="h-3 w-3" />
-                          </button>
-                          <span className="font-bold text-sm text-primary w-6 text-center">{qty}</span>
-                          <button
-                            type="button"
-                            onClick={() => setEditingPortions((prev) => ({ ...prev, [p.id]: qty + 1 }))}
-                            className="h-7 w-7 rounded-lg bg-card shadow-neu-sm hover:shadow-neu-inner-sm flex items-center justify-center font-bold"
-                          >
-                            <Plus className="h-3 w-3" />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
+              <form onSubmit={handleSaveEditItem} className="flex flex-col gap-4">
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-xs font-bold text-text-secondary">Item / Dish Name</label>
+                  <input
+                    type="text"
+                    value={editItemName}
+                    onChange={(e) => setEditItemName(e.target.value)}
+                    required
+                    autoFocus
+                    className="rounded-2xl border-none bg-card p-3.5 text-sm shadow-neu-inner outline-none"
+                  />
                 </div>
 
-                <div className="flex items-center gap-2 pt-3">
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="flex flex-col gap-1.5">
+                    <label className="text-xs font-bold text-text-secondary">Unit Price (₹)</label>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0.01"
+                      value={editItemPrice}
+                      onChange={(e) => setEditItemPrice(e.target.value)}
+                      required
+                      className="rounded-2xl border-none bg-card p-3.5 text-sm shadow-neu-inner outline-none font-bold text-primary"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1.5">
+                    <label className="text-xs font-bold text-text-secondary">Bought Quantity</label>
+                    <input
+                      type="number"
+                      min="1"
+                      value={editItemQty}
+                      onChange={(e) => setEditItemQty(Math.max(1, parseInt(e.target.value, 10) || 1))}
+                      className="rounded-2xl border-none bg-card p-3.5 text-sm shadow-neu-inner outline-none font-bold"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between rounded-2xl bg-card p-3.5 shadow-neu-inner text-xs">
+                  <span className="font-semibold text-text-secondary">Updated Item Total:</span>
+                  <span className="text-base font-bold font-display text-primary">
+                    {formatCurrency(toPaise(editItemPrice || '0') * Math.max(1, editItemQty))}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={() => setEditingSplitItem(null)}
+                    onClick={() => setEditingItem(null)}
                     className="flex-1 rounded-2xl bg-card py-3 text-xs font-semibold text-text-secondary shadow-neu-sm"
                   >
                     Cancel
                   </button>
                   <button
-                    type="button"
-                    onClick={handleSaveEditSplit}
-                    className="flex-1 rounded-2xl bg-primary py-3 text-xs font-bold text-white shadow-neu-sm hover:bg-primary-hover"
+                    type="submit"
+                    disabled={savingItemEdit || !editItemName.trim() || !editItemPrice}
+                    className="flex-1 rounded-2xl bg-primary py-3 text-xs font-bold text-white shadow-neu-sm hover:bg-primary-hover disabled:opacity-50"
                   >
-                    Save Split
+                    {savingItemEdit ? 'Saving...' : 'Save Changes'}
                   </button>
                 </div>
-              </div>
+              </form>
             </div>
           </div>
         )}
+
+        {/* Modal: Edit Split on an Existing Dish */}
+        {editingSplitItem && (() => {
+          const boughtQty = Math.max(1, editingSplitItem.ordered_quantity || 1);
+          const totalEditPortions = Object.values(editingPortions).reduce((s, v) => s + (v || 0), 0);
+          const isOverBought = editSplitMode === 'PORTIONS' && totalEditPortions > boughtQty;
+          const remainingQty = Math.max(0, boughtQty - totalEditPortions);
+
+          return (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
+              <div className="w-full max-w-md rounded-3xl bg-card p-6 sm:p-8 shadow-neu-outer animate-in fade-in zoom-in-95 max-h-[90vh] overflow-y-auto">
+                <div className="flex items-start justify-between gap-2 mb-4">
+                  <div className="min-w-0">
+                    <h3 className="text-lg font-bold font-display text-text-main truncate">
+                      Edit Split: {editingSplitItem.name}
+                    </h3>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-text-secondary mt-0.5">
+                      <span>Bought: <strong className="text-text-main">{boughtQty}x</strong></span>
+                      <span>•</span>
+                      <span>Total: <strong className="text-primary">{formatCurrency(editingSplitItem.total_price)}</strong></span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = editingSplitItem;
+                          setEditingSplitItem(null);
+                          handleOpenEditItem(target);
+                        }}
+                        className="text-primary font-semibold hover:underline inline-flex items-center gap-0.5"
+                      >
+                        <Edit2 className="h-3 w-3" />
+                        Edit price/qty
+                      </button>
+                    </div>
+                  </div>
+
+                  <button
+                    onClick={() => setEditingSplitItem(null)}
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-card text-text-secondary hover:text-text-main shadow-neu-sm"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                {/* Mode Switcher */}
+                <div className="grid grid-cols-2 gap-2 mb-3">
+                  <button
+                    type="button"
+                    onClick={() => setEditSplitMode('EQUAL')}
+                    className={`rounded-xl py-2 px-2 text-xs font-bold transition-all ${
+                      editSplitMode === 'EQUAL'
+                        ? 'bg-primary text-white shadow-neu-sm'
+                        : 'bg-card text-text-secondary shadow-neu-sm hover:text-text-main'
+                    }`}
+                  >
+                    Share Equally (1/N)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditSplitMode('PORTIONS');
+                      if (totalEditPortions > boughtQty) {
+                        setEditingPortions({});
+                      }
+                    }}
+                    className={`rounded-xl py-2 px-2 text-xs font-bold transition-all ${
+                      editSplitMode === 'PORTIONS'
+                        ? 'bg-primary text-white shadow-neu-sm'
+                        : 'bg-card text-text-secondary shadow-neu-sm hover:text-text-main'
+                    }`}
+                  >
+                    By Portions (Max {boughtQty})
+                  </button>
+                </div>
+
+                <div className="flex flex-col gap-2.5">
+                  {editSplitMode === 'PORTIONS' ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-bold text-text-secondary">
+                        Assign eaten qty (max {boughtQty}):
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`rounded-lg px-2 py-0.5 text-[11px] font-bold ${
+                            isOverBought
+                              ? 'bg-danger/15 text-danger'
+                              : totalEditPortions === boughtQty
+                              ? 'bg-success/15 text-success'
+                              : 'bg-primary/10 text-primary'
+                          }`}
+                        >
+                          {totalEditPortions} / {boughtQty} eaten
+                          {!isOverBought && remainingQty > 0 ? ` (${remainingQty} left)` : ''}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setEditingPortions({})}
+                          className="text-[11px] font-semibold text-text-secondary hover:text-primary underline"
+                        >
+                          Reset
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <span className="text-xs font-bold text-text-secondary">
+                      Select diners sharing this item equally:
+                    </span>
+                  )}
+
+                  {isOverBought && (
+                    <div className="rounded-xl bg-danger/10 border border-danger/30 px-3 py-2 text-[11px] font-semibold text-danger">
+                      Eaten ({totalEditPortions}) cannot go beyond Bought ({boughtQty}). Reduce portions before saving.
+                    </div>
+                  )}
+
+                  {editSplitMode === 'PORTIONS' ? (
+                    <div className="flex flex-col gap-2 max-h-60 overflow-y-auto pr-1">
+                      {participants.map((p) => {
+                        const qty = editingPortions[p.id] || 0;
+                        const canIncrement = totalEditPortions < boughtQty;
+                        return (
+                          <div key={p.id} className="flex items-center justify-between text-xs bg-card p-3 rounded-2xl shadow-neu-sm">
+                            <span className="font-bold text-text-main truncate pr-2">{p.group_members.name}</span>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                disabled={qty <= 0}
+                                onClick={() => setEditingPortions((prev) => ({ ...prev, [p.id]: Math.max(0, qty - 1) }))}
+                                className="h-7 w-7 rounded-lg bg-card shadow-neu-sm hover:shadow-neu-inner-sm flex items-center justify-center font-bold disabled:opacity-40"
+                              >
+                                <Minus className="h-3 w-3" />
+                              </button>
+                              <span className="font-bold text-sm text-primary w-6 text-center">{qty}</span>
+                              <button
+                                type="button"
+                                disabled={!canIncrement}
+                                onClick={() =>
+                                  setEditingPortions((prev) =>
+                                    totalEditPortions >= boughtQty ? prev : { ...prev, [p.id]: qty + 1 }
+                                  )
+                                }
+                                className="h-7 w-7 rounded-lg bg-card shadow-neu-sm hover:shadow-neu-inner-sm flex items-center justify-center font-bold disabled:opacity-40 disabled:cursor-not-allowed"
+                                title={canIncrement ? 'Add 1 portion' : `Max ${boughtQty} bought reached`}
+                              >
+                                <Plus className="h-3 w-3" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5 max-h-60 overflow-y-auto p-1">
+                      {participants.map((p) => {
+                        const isSelected = (editingPortions[p.id] || 0) > 0;
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() =>
+                              setEditingPortions((prev) => ({
+                                ...prev,
+                                [p.id]: isSelected ? 0 : 1,
+                              }))
+                            }
+                            className={`rounded-xl px-3 py-2 text-xs font-semibold transition-all ${
+                              isSelected
+                                ? 'bg-primary text-white shadow-neu-inner-sm'
+                                : 'bg-card text-text-secondary shadow-neu-sm hover:text-text-main'
+                            }`}
+                          >
+                            {p.group_members.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-2 pt-3">
+                    <button
+                      type="button"
+                      onClick={() => setEditingSplitItem(null)}
+                      className="flex-1 rounded-2xl bg-card py-3 text-xs font-semibold text-text-secondary shadow-neu-sm"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isOverBought}
+                      onClick={handleSaveEditSplit}
+                      className="flex-1 rounded-2xl bg-primary py-3 text-xs font-bold text-white shadow-neu-sm hover:bg-primary-hover disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      Save Split
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Modal: Share Live Bill / QR Code */}
         {isShareModalOpen && (
@@ -2035,6 +2605,15 @@ export default function SessionWorkspace() {
                   Copy Share Link
                 </button>
 
+                <button
+                  type="button"
+                  onClick={() => downloadQrImage(getQrCodeImageUrl(shareUrl, 300), 'splitbill-session-qr.png')}
+                  className="flex items-center justify-center gap-1.5 rounded-2xl bg-card py-3 text-xs font-bold text-primary shadow-neu-sm hover:shadow-neu-inner-sm"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Download Bill QR Code
+                </button>
+
                 <a
                   href={shareUrl}
                   target="_blank"
@@ -2052,7 +2631,7 @@ export default function SessionWorkspace() {
         {/* Modal: UPI Payment for Specific Participant */}
         {activePaymentParticipant && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
-            <div className="w-full max-w-sm rounded-3xl bg-card p-6 sm:p-8 shadow-neu-outer text-center animate-in fade-in zoom-in-95">
+            <div className="w-full max-w-sm rounded-3xl bg-card p-6 sm:p-8 shadow-neu-outer text-center animate-in fade-in zoom-in-95 max-h-[90vh] overflow-y-auto">
               <div className="flex items-center justify-between mb-3">
                 <h3 className="text-lg font-bold font-display text-text-main">
                   {activePaymentParticipant.group_members.name}'s Share
@@ -2067,13 +2646,6 @@ export default function SessionWorkspace() {
 
               {(() => {
                 const owes = participantBreakdown.get(activePaymentParticipant.id)?.totalOwed || 0;
-                const owesRupees = fromPaise(owes);
-                const upiUrl = generateUpiUrl({
-                  upiId: hostUpiId,
-                  payeeName: 'Host',
-                  amountInRupees: owesRupees,
-                  note: `SplitBill - ${session.restaurant_name || 'Bill'}`,
-                });
 
                 return (
                   <div className="flex flex-col items-center gap-4">
@@ -2081,23 +2653,60 @@ export default function SessionWorkspace() {
                       {formatCurrency(owes)}
                     </div>
 
-                    <div className="p-3 rounded-2xl bg-white shadow-neu-inner">
-                      <img
-                        src={getQrCodeImageUrl(upiUrl, 200)}
-                        alt="UPI QR Code"
-                        className="h-44 w-44 object-contain"
-                      />
-                    </div>
+                    {hostQrUrl ? (
+                      <div className="flex flex-col items-center gap-2.5">
+                        <div className="p-3 rounded-2xl bg-white shadow-neu-inner">
+                          <img
+                            src={hostQrUrl}
+                            alt="Host UPI QR Code"
+                            className="h-48 w-48 object-contain"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => downloadQrImage(hostQrUrl, `${hostUpiId || 'host'}-upi-qr.png`)}
+                          className="flex items-center gap-1.5 rounded-xl bg-card px-4 py-2 text-xs font-bold text-primary shadow-neu-sm hover:shadow-neu-inner-sm"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          Download QR Code
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="w-full rounded-2xl bg-card p-4 shadow-neu-inner flex flex-col items-center gap-2 text-xs text-text-secondary">
+                        <QrCode className="h-8 w-8 text-primary opacity-60" />
+                        <p className="font-semibold text-text-main">No Host UPI QR uploaded yet</p>
+                        <button
+                          type="button"
+                          onClick={() => qrFileInputRef.current?.click()}
+                          className="rounded-xl bg-primary px-4 py-2 text-xs font-bold text-white shadow-neu-sm hover:bg-primary-hover"
+                        >
+                          <Upload className="h-3.5 w-3.5 inline mr-1" />
+                          Upload Your UPI QR
+                        </button>
+                      </div>
+                    )}
 
-                    <p className="text-xs text-text-secondary">
-                      Scan with Google Pay, PhonePe, Paytm, or BHIM to pay {formatCurrency(owes)} directly to <strong>{hostUpiId}</strong>
-                    </p>
+                    <div className="flex items-center justify-between w-full rounded-2xl bg-card px-3.5 py-2.5 shadow-neu-inner text-xs">
+                      <span className="font-semibold text-text-main truncate">UPI: {hostUpiId}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard.writeText(hostUpiId);
+                          showToast('UPI ID copied!');
+                        }}
+                        className="text-primary font-bold flex items-center gap-1 shrink-0 ml-2"
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                        Copy
+                      </button>
+                    </div>
 
                     <div className="flex flex-col w-full gap-2">
                       <a
-                        href={upiUrl}
+                        href={UPI_APP_OPEN_URL}
                         className="flex items-center justify-center gap-2 rounded-2xl bg-primary py-3 text-sm font-bold text-white shadow-neu-sm hover:bg-primary-hover"
                       >
+                        <Smartphone className="h-4 w-4" />
                         Open UPI App
                       </a>
 

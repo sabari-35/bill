@@ -64,26 +64,78 @@ export function generateWhatsAppUrl({
   return `https://api.whatsapp.com/send?text=${encodedMsg}`;
 }
 
-// Generate UPI Payment Link (opens GPay, PhonePe, Paytm, etc.)
-export function generateUpiUrl({
-  upiId,
-  payeeName,
-  amountInRupees,
-  note = 'SplitBill Settlement',
-}: {
-  upiId?: string;
-  payeeName?: string;
-  amountInRupees: number;
-  note?: string;
-}): string {
-  const pa = encodeURIComponent(upiId || 'host@upi');
-  const pn = encodeURIComponent(payeeName || 'SplitBill Host');
-  const am = encodeURIComponent(amountInRupees.toFixed(2));
-  const tn = encodeURIComponent(note);
-  return `upi://pay?pa=${pa}&pn=${pn}&am=${am}&cu=INR&tn=${tn}`;
-}
+// Bare UPI app launcher URL (opens installed UPI apps without deep-link payment params)
+export const UPI_APP_OPEN_URL = 'upi://pay';
 
-// Get QR Code Image URL for any data
+// Get QR Code Image URL for sharing web links (not for UPI payments)
 export function getQrCodeImageUrl(data: string, size = 250): string {
   return `https://api.qrserver.com/v1/create-qr-code/?size=${size}x${size}&data=${encodeURIComponent(data)}`;
+}
+
+// Resize and compress an uploaded QR code image into a DB-safe data URL
+export async function compressQrImageToDataUrl(file: File, maxDim = 600): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Failed to read image file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image file.'));
+      img.onload = () => {
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const width = Math.max(1, Math.round(img.width * scale));
+        const height = Math.max(1, Math.round(img.height * scale));
+
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Could not initialize canvas.'));
+          return;
+        }
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+
+        // WebP/JPEG at 0.88 quality keeps QR edges razor sharp and size small (~20-60KB)
+        const dataUrl = canvas.toDataURL('image/webp', 0.88);
+        resolve(dataUrl);
+      };
+      img.src = reader.result as string;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+// Download a QR image (data URL or remote URL) cleanly
+export async function downloadQrImage(
+  imageUrl: string,
+  filename = 'splitbill-upi-qr.png'
+): Promise<void> {
+  if (!imageUrl) return;
+
+  if (imageUrl.startsWith('data:')) {
+    const link = document.createElement('a');
+    link.href = imageUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    return;
+  }
+
+  try {
+    const response = await fetch(imageUrl);
+    const blob = await response.blob();
+    const blobUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(blobUrl);
+  } catch {
+    window.open(imageUrl, '_blank');
+  }
 }

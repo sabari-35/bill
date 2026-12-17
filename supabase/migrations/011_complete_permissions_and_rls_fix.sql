@@ -24,10 +24,12 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public
 -- ============================================================================
 ALTER TABLE sessions
   ADD COLUMN IF NOT EXISTS host_upi_id TEXT DEFAULT 'host@upi',
-  ADD COLUMN IF NOT EXISTS tax_percent NUMERIC(5,2) DEFAULT 5.0;
+  ADD COLUMN IF NOT EXISTS tax_percent NUMERIC(5,2) DEFAULT 5.0,
+  ADD COLUMN IF NOT EXISTS host_qr_url TEXT;
 
 ALTER TABLE profiles
-  ADD COLUMN IF NOT EXISTS upi_id TEXT;
+  ADD COLUMN IF NOT EXISTS upi_id TEXT,
+  ADD COLUMN IF NOT EXISTS upi_qr_url TEXT;
 
 DO $$
 BEGIN

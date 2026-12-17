@@ -62,6 +62,7 @@ export default function Dashboard() {
   const [addingQuickMember, setAddingQuickMember] = useState(false);
   const [startingSession, setStartingSession] = useState(false);
   const [hostUpiDefault, setHostUpiDefault] = useState('host@upi');
+  const [hostQrDefault, setHostQrDefault] = useState<string | null>(null);
 
   // Expanded groups tracking
   const [expandedGroupIds, setExpandedGroupIds] = useState<Set<string>>(new Set());
@@ -95,7 +96,7 @@ export default function Dashboard() {
           .order('created_at', { ascending: false }),
         supabase
           .from('profiles')
-          .select('upi_id')
+          .select('upi_id, upi_qr_url')
           .eq('id', user.id)
           .single(),
       ]);
@@ -103,6 +104,9 @@ export default function Dashboard() {
       if (groupsRes.error) throw groupsRes.error;
       if (profileRes.data?.upi_id) {
         setHostUpiDefault(profileRes.data.upi_id);
+      }
+      if (profileRes.data?.upi_qr_url) {
+        setHostQrDefault(profileRes.data.upi_qr_url);
       }
 
       if (groupsRes.data) {
@@ -226,6 +230,7 @@ export default function Dashboard() {
             grand_total: 0,
             tax_percent: 5.0,
             host_upi_id: hostUpiDefault,
+            host_qr_url: hostQrDefault,
           },
         ])
         .select()
