@@ -23,7 +23,8 @@ export default function Landing() {
     if (!clean) return;
 
     if (clean.includes('/sessions/')) {
-      const sessionId = clean.split('/sessions/')[1].split('/')[0].split('?')[0];
+      const sessionId = clean.split('/sessions/')[1]?.split('/')[0]?.split('?')[0]?.trim();
+      if (!sessionId) return;
       navigate(`/sessions/${sessionId}/view`);
     } else {
       navigate(`/sessions/${clean}/view`);

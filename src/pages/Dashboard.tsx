@@ -48,6 +48,7 @@ export default function Dashboard() {
   const navigate = useNavigate();
   const [groups, setGroups] = useState<GroupWithSessions[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [userName, setUserName] = useState<string>('Host');
 
   // Modal to ask for session name when starting bill session
@@ -67,6 +68,7 @@ export default function Dashboard() {
 
   const loadDashboardData = useCallback(async () => {
     try {
+      setLoadError(null);
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) {
         navigate('/login');
@@ -117,8 +119,9 @@ export default function Dashboard() {
         // Expand all groups by default
         setExpandedGroupIds(new Set(formatted.map((g: any) => g.id)));
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to load dashboard:', err);
+      setLoadError(err.message || 'Failed to load groups from database.');
     } finally {
       setLoading(false);
     }
@@ -354,7 +357,19 @@ export default function Dashboard() {
           {loading ? (
             <div className="rounded-3xl bg-card p-12 text-center shadow-neu-inner">
               <div className="h-8 w-8 mx-auto animate-spin rounded-full border-4 border-primary border-t-transparent" />
-              <p className="text-xs text-text-secondary mt-3 font-medium">Loading groups & bills...</p>
+              <p className="text-xs text-text-secondary mt-3 font-medium">Loading groups &amp; bills...</p>
+            </div>
+          ) : loadError ? (
+            <div className="flex flex-col items-center justify-center gap-3 rounded-3xl bg-card p-8 text-center shadow-neu-outer border border-danger/20">
+              <AlertCircle className="h-10 w-10 text-danger" />
+              <h3 className="font-bold text-base text-text-main font-display">Could not load groups</h3>
+              <p className="text-xs text-danger font-medium max-w-md">{loadError}</p>
+              <button
+                onClick={loadDashboardData}
+                className="rounded-2xl bg-primary px-5 py-2.5 text-xs font-bold text-white shadow-neu-sm hover:bg-primary-hover"
+              >
+                Retry
+              </button>
             </div>
           ) : groups.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-4 rounded-3xl bg-card p-10 text-center shadow-neu-inner">

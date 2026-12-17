@@ -363,14 +363,25 @@ export default function SessionWorkspace() {
     return breakdown;
   }, [participants, items, allocationsByItem, calculatedSubtotal, calculatedTaxTotal, calculatedServiceCharge, calculatedDiscount]);
 
-  // Debounced sync of totals & financial settings strictly to DB
+  // Debounced sync of totals & financial settings strictly to DB (only when changed)
   useEffect(() => {
     if (!sessionId || !session || !dbLoadedRef.current) return;
 
+    const cleanUpi = hostUpiId.trim() || 'host@upi';
+    const hasChanged =
+      session.subtotal !== calculatedSubtotal ||
+      session.tax_total !== calculatedTaxTotal ||
+      Number(session.tax_percent ?? 5) !== taxPercent ||
+      session.service_charge !== calculatedServiceCharge ||
+      session.discount !== calculatedDiscount ||
+      session.grand_total !== calculatedGrandTotal ||
+      (session.host_upi_id || 'host@upi') !== cleanUpi;
+
+    if (!hasChanged) return;
+
     const timer = setTimeout(async () => {
       try {
-        const cleanUpi = hostUpiId.trim() || 'host@upi';
-        await supabase
+        const { error: updErr } = await supabase
           .from('sessions')
           .update({
             subtotal: calculatedSubtotal,
@@ -382,6 +393,23 @@ export default function SessionWorkspace() {
             host_upi_id: cleanUpi,
           })
           .eq('id', sessionId);
+
+        if (!updErr) {
+          setSession((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  subtotal: calculatedSubtotal,
+                  tax_total: calculatedTaxTotal,
+                  tax_percent: taxPercent,
+                  service_charge: calculatedServiceCharge,
+                  discount: calculatedDiscount,
+                  grand_total: calculatedGrandTotal,
+                  host_upi_id: cleanUpi,
+                }
+              : null
+          );
+        }
 
         if (cleanUpi && cleanUpi !== 'host@upi' && session.host_id) {
           await supabase

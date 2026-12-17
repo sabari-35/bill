@@ -21,7 +21,11 @@ export default function JoinBill() {
     try {
       if (cleaned.includes('/sessions/')) {
         const parts = cleaned.split('/sessions/');
-        const sessionId = parts[1].split('/')[0].split('?')[0];
+        const sessionId = parts[1]?.split('/')[0]?.split('?')[0]?.trim();
+        if (!sessionId) {
+          setError('Invalid session link. Please check the URL or ID.');
+          return;
+        }
         navigate(`/sessions/${sessionId}/view`);
         return;
       }

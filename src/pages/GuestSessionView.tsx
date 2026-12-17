@@ -398,7 +398,7 @@ export default function GuestSessionView() {
                   }`}
                 >
                   <span className="font-bold text-xs sm:text-sm text-text-main truncate w-full text-left">
-                    {p.group_members.name}
+                    {p.group_members?.name || 'Diner'}
                   </span>
                   <span className="text-xs font-bold text-primary font-display mt-0.5">
                     {formatCurrency(pOwed)}
@@ -429,7 +429,7 @@ export default function GuestSessionView() {
                   Your Personal Share
                 </span>
                 <h3 className="text-xl font-bold font-display text-text-main">
-                  {selectedParticipant.group_members.name}
+                  {selectedParticipant.group_members?.name || 'Diner'}
                 </h3>
               </div>
 
