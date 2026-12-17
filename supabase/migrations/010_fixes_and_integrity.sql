@@ -33,3 +33,27 @@ ALTER TABLE payments
   DROP CONSTRAINT IF EXISTS payments_participant_id_fkey,
   ADD CONSTRAINT payments_participant_id_fkey
     FOREIGN KEY (participant_id) REFERENCES session_participants(id) ON DELETE CASCADE;
+
+-- 4. Support Google OAuth metadata (full_name, avatar_url, picture) in auto-profile trigger
+CREATE OR REPLACE FUNCTION public.handle_new_user()
+RETURNS TRIGGER AS $$
+BEGIN
+  INSERT INTO public.profiles (id, name, email, avatar_url)
+  VALUES (
+    NEW.id,
+    COALESCE(
+      NEW.raw_user_meta_data->>'full_name',
+      NEW.raw_user_meta_data->>'name',
+      split_part(NEW.email, '@', 1),
+      'User'
+    ),
+    NEW.email,
+    COALESCE(
+      NEW.raw_user_meta_data->>'avatar_url',
+      NEW.raw_user_meta_data->>'picture'
+    )
+  )
+  ON CONFLICT (id) DO NOTHING;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER;
