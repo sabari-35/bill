@@ -1,6 +1,8 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useParams, Link } from 'react-router-dom';
+import { motion } from 'framer-motion';
 import { supabase } from '../lib/supabase';
+import { springEase } from '../components/MotionPrimitives';
 import { 
   formatCurrency, 
   fromPaise, 
@@ -330,10 +332,15 @@ export default function GuestSessionView() {
         </Link>
       </header>
 
-      <main className="mx-auto max-w-xl px-4 pt-5 flex flex-col gap-5">
+      <main className="mx-auto max-w-2xl px-4 sm:px-6 pt-5 flex flex-col gap-5">
 
         {/* Bill Overview Card */}
-        <div className="rounded-3xl bg-card p-5 sm:p-6 shadow-neu-outer flex flex-col gap-3">
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.35, ease: springEase }}
+          className="rounded-3xl bg-card p-5 sm:p-6 shadow-neu-outer flex flex-col gap-3"
+        >
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-xl sm:text-2xl font-bold font-display text-text-main">
@@ -362,7 +369,7 @@ export default function GuestSessionView() {
               {formatCurrency(grandTotal)}
             </span>
           </div>
-        </div>
+        </motion.div>
 
         {/* Diner Selector: "Who are you?" */}
         <div className="rounded-3xl bg-card p-5 shadow-neu-outer flex flex-col gap-2.5">
@@ -409,7 +416,13 @@ export default function GuestSessionView() {
 
         {/* Selected Diner Share & UPI Payment Card */}
         {selectedParticipant && selectedBreakdown && (
-          <div className="rounded-3xl bg-card p-6 shadow-neu-outer flex flex-col gap-5 animate-in fade-in">
+          <motion.div
+            key={selectedParticipant.id}
+            initial={{ opacity: 0, y: 10, scale: 0.99 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            transition={{ duration: 0.28, ease: springEase }}
+            className="rounded-3xl bg-card p-6 shadow-neu-outer flex flex-col gap-5"
+          >
             <div className="flex items-center justify-between">
               <div>
                 <span className="text-[10px] text-text-secondary uppercase tracking-wider font-bold">
@@ -503,7 +516,7 @@ export default function GuestSessionView() {
                 </div>
               </div>
             )}
-          </div>
+          </motion.div>
         )}
 
         {/* Full Bill Breakdown */}

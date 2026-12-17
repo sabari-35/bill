@@ -1,7 +1,9 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
+import { motion } from 'framer-motion';
 import { supabase } from '../lib/supabase';
 import Layout from '../components/Layout';
+import { StaggerGrid, StaggerCard } from '../components/MotionPrimitives';
 import { formatCurrency, generateWhatsAppUrl } from '../lib/utils';
 import { 
   ArrowLeft, 
@@ -565,20 +567,22 @@ export default function GroupMembers() {
           </div>
 
           {/* Quick Start Session Button (Requires >= 1 member) */}
-          <div className="flex flex-col items-end gap-1">
-            <button
+          <div className="flex flex-col items-stretch sm:items-end gap-1 w-full sm:w-auto">
+            <motion.button
+              whileHover={{ scale: 1.02 }}
+              whileTap={{ scale: 0.97 }}
               onClick={handleOpenStartSessionModal}
-              className={`flex items-center gap-2 rounded-2xl px-6 py-3.5 text-sm font-bold shadow-neu-sm transition-all ${
+              className={`flex items-center justify-center gap-2 rounded-2xl px-6 py-3.5 text-sm font-bold shadow-neu-sm transition-all ${
                 members.length === 0
                   ? 'bg-card text-text-secondary border border-warning/40 hover:text-warning'
-                  : 'bg-primary text-white hover:bg-primary-hover hover:shadow-neu-inner-sm'
+                  : 'bg-primary text-white hover:bg-primary-hover hover:shadow-neu-glow'
               }`}
             >
               <Play className="h-4 w-4 fill-current" />
               Start Bill Session
-            </button>
+            </motion.button>
             {members.length === 0 && (
-              <span className="text-[11px] font-semibold text-warning">
+              <span className="text-[11px] font-semibold text-warning text-center sm:text-right">
                 Add at least 1 member first to start a bill
               </span>
             )}
@@ -587,9 +591,9 @@ export default function GroupMembers() {
 
         {/* Group Analytics Overview Cards */}
         {groupAnalytics && (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
+          <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
             {/* Total Spent in this Group */}
-            <div className="rounded-2xl sm:rounded-3xl bg-card p-4 sm:p-5 shadow-neu-outer flex flex-col gap-1">
+            <StaggerCard className="rounded-2xl sm:rounded-3xl bg-card p-4 sm:p-5 shadow-neu-outer flex flex-col gap-1">
               <div className="flex items-center gap-2 text-text-secondary text-xs font-semibold">
                 <Receipt className="h-4 w-4 text-primary" />
                 <span>Group Spent</span>
@@ -600,10 +604,10 @@ export default function GroupMembers() {
               <span className="text-[10px] text-text-secondary">
                 {groupAnalytics.sessionsCount} session(s)
               </span>
-            </div>
+            </StaggerCard>
 
             {/* Total Settled in this Group */}
-            <div className="rounded-2xl sm:rounded-3xl bg-card p-4 sm:p-5 shadow-neu-outer flex flex-col gap-1">
+            <StaggerCard className="rounded-2xl sm:rounded-3xl bg-card p-4 sm:p-5 shadow-neu-outer flex flex-col gap-1">
               <div className="flex items-center gap-2 text-text-secondary text-xs font-semibold">
                 <CheckCircle2 className="h-4 w-4 text-success" />
                 <span>Settled</span>
@@ -614,10 +618,10 @@ export default function GroupMembers() {
               <span className="text-[10px] text-success/80 font-bold">
                 {groupAnalytics.settlementRate}% collected
               </span>
-            </div>
+            </StaggerCard>
 
             {/* Total Pending in this Group */}
-            <div className="rounded-2xl sm:rounded-3xl bg-card p-4 sm:p-5 shadow-neu-outer flex flex-col gap-1">
+            <StaggerCard className="rounded-2xl sm:rounded-3xl bg-card p-4 sm:p-5 shadow-neu-outer flex flex-col gap-1">
               <div className="flex items-center gap-2 text-text-secondary text-xs font-semibold">
                 <Clock className="h-4 w-4 text-warning" />
                 <span>Need to Settle</span>
@@ -628,30 +632,32 @@ export default function GroupMembers() {
               <span className="text-[10px] text-text-secondary">
                 Remaining to collect
               </span>
-            </div>
+            </StaggerCard>
 
             {/* Link to Full Overall Analytics Page */}
-            <Link
-              to="/analytics"
-              className="rounded-2xl sm:rounded-3xl bg-card p-4 sm:p-5 shadow-neu-outer hover:shadow-neu-inner transition-all flex flex-col justify-between gap-1 group border border-primary/20"
-            >
-              <div className="flex items-center justify-between text-xs font-semibold text-primary">
-                <span className="flex items-center gap-1.5">
-                  <BarChart3 className="h-4 w-4" />
-                  Full Ledger
-                </span>
-                <ChevronRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
-              </div>
-              <div>
-                <span className="text-xs sm:text-sm font-bold font-display text-text-main group-hover:text-primary transition-colors block">
-                  Overall Analytics →
-                </span>
-                <span className="text-[10px] text-text-secondary font-medium block">
-                  All circles & diners
-                </span>
-              </div>
-            </Link>
-          </div>
+            <StaggerCard>
+              <Link
+                to="/analytics"
+                className="h-full rounded-2xl sm:rounded-3xl bg-card p-4 sm:p-5 shadow-neu-outer hover:shadow-neu-inner transition-all flex flex-col justify-between gap-1 group border border-primary/20"
+              >
+                <div className="flex items-center justify-between text-xs font-semibold text-primary">
+                  <span className="flex items-center gap-1.5">
+                    <BarChart3 className="h-4 w-4" />
+                    Full Ledger
+                  </span>
+                  <ChevronRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
+                </div>
+                <div>
+                  <span className="text-xs sm:text-sm font-bold font-display text-text-main group-hover:text-primary transition-colors block">
+                    Overall Analytics →
+                  </span>
+                  <span className="text-[10px] text-text-secondary font-medium block">
+                    All circles &amp; diners
+                  </span>
+                </div>
+              </Link>
+            </StaggerCard>
+          </StaggerGrid>
         )}
 
         {/* Members Management Section */}
