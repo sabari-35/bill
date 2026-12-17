@@ -60,37 +60,26 @@ interface Item {
 export default function GuestSessionView() {
   const { sessionId } = useParams<{ sessionId: string }>();
 
-  // Instant cache retrieval to prevent reload 404 or momentary blank screens
-  const [session, setSession] = useState<SessionData | null>(() => {
-    try {
-      const cached = sessionStorage.getItem(`splitbill_guest_cache_${sessionId}`);
-      return cached ? JSON.parse(cached) : null;
-    } catch {
-      return null;
-    }
-  });
-
+  const [session, setSession] = useState<SessionData | null>(null);
   const [participants, setParticipants] = useState<Participant[]>([]);
   const [items, setItems] = useState<Item[]>([]);
   const [allocations, setAllocations] = useState<ItemAllocation[]>([]);
-  const [loading, setLoading] = useState(!session);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   // Selected diner
   const [selectedParticipantId, setSelectedParticipantId] = useState<string>('');
-
   const [hostUpi, setHostUpi] = useState<string>('host@upi');
-
-  const [hasNotifiedPaid, setHasNotifiedPaid] = useState(false);
+  const [notifyingPaid, setNotifyingPaid] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const loadGuestData = useCallback(async () => {
     if (!sessionId) return;
     try {
-      if (!session) setLoading(true);
+      setLoading(true);
       setError(null);
 
-      // Super-fast parallel fetching
+      // Super-fast parallel fetching directly from DB
       const [sessRes, partRes, itemsRes] = await Promise.all([
         supabase.from('sessions').select('*, groups(name)').eq('id', sessionId).single(),
         supabase.from('session_participants').select('*, group_members(id, name, phone)').eq('session_id', sessionId),
@@ -100,7 +89,6 @@ export default function GuestSessionView() {
       if (sessRes.error) throw sessRes.error;
       const sData = sessRes.data;
       setSession(sData);
-      sessionStorage.setItem(`splitbill_guest_cache_${sessionId}`, JSON.stringify(sData));
       if (sData.host_upi_id) {
         setHostUpi(sData.host_upi_id);
       }
@@ -110,8 +98,8 @@ export default function GuestSessionView() {
       setParticipants(partList);
 
       // Auto-select first participant if none selected
-      if (!selectedParticipantId && partList.length > 0) {
-        setSelectedParticipantId(partList[0].id);
+      if (partList.length > 0) {
+        setSelectedParticipantId((prev) => prev || partList[0].id);
       }
 
       if (itemsRes.error) throw itemsRes.error;
@@ -129,16 +117,16 @@ export default function GuestSessionView() {
         if (!allocErr && allocData) {
           setAllocations(allocData);
         }
+      } else {
+        setAllocations([]);
       }
     } catch (err: any) {
       console.error(err);
-      if (!session) {
-        setError(err.message || 'Failed to load bill session');
-      }
+      setError(err.message || 'Failed to load bill session');
     } finally {
       setLoading(false);
     }
-  }, [sessionId, session, selectedParticipantId]);
+  }, [sessionId]);
 
   useEffect(() => {
     loadGuestData();
@@ -163,7 +151,7 @@ export default function GuestSessionView() {
     return items.reduce((sum, item) => sum + (item.total_price || 0), 0);
   }, [items]);
 
-  const grandTotal = session?.grand_total || totalSubtotal;
+  const grandTotal = session?.grand_total ?? totalSubtotal;
 
   // Breakdown for each participant based on strict consumption
   const participantBreakdown = useMemo(() => {
@@ -173,12 +161,14 @@ export default function GuestSessionView() {
         baseAmount: number; 
         totalOwed: number; 
         taxShare: number;
+        serviceShare: number;
+        discountShare: number;
         itemsList: { name: string; amount: number; portion: number; splitCount: number }[] 
       }
     >();
 
     for (const p of participants) {
-      map.set(p.id, { baseAmount: 0, totalOwed: 0, taxShare: 0, itemsList: [] });
+      map.set(p.id, { baseAmount: 0, totalOwed: 0, taxShare: 0, serviceShare: 0, discountShare: 0, itemsList: [] });
     }
 
     for (const item of items) {
@@ -192,7 +182,7 @@ export default function GuestSessionView() {
         const pPortion = alloc.quantity || 1;
         const splitAmount = Math.round((item.total_price * pPortion) / totalPortions);
 
-        const cur = map.get(alloc.participant_id) || { baseAmount: 0, totalOwed: 0, taxShare: 0, itemsList: [] };
+        const cur = map.get(alloc.participant_id) || { baseAmount: 0, totalOwed: 0, taxShare: 0, serviceShare: 0, discountShare: 0, itemsList: [] };
         cur.baseAmount += splitAmount;
         cur.itemsList.push({ 
           name: item.name, 
@@ -210,13 +200,13 @@ export default function GuestSessionView() {
     const discount = session?.discount || 0;
 
     for (const p of participants) {
-      const cur = map.get(p.id) || { baseAmount: 0, totalOwed: 0, taxShare: 0, itemsList: [] };
+      const cur = map.get(p.id) || { baseAmount: 0, totalOwed: 0, taxShare: 0, serviceShare: 0, discountShare: 0, itemsList: [] };
       if (totalSubtotal > 0 && cur.baseAmount > 0) {
         const ratio = cur.baseAmount / totalSubtotal;
         cur.taxShare = Math.round(taxTotal * ratio);
-        const pService = Math.round(serviceCharge * ratio);
-        const pDiscount = Math.round(discount * ratio);
-        cur.totalOwed = Math.max(0, cur.baseAmount + cur.taxShare + pService - pDiscount);
+        cur.serviceShare = Math.round(serviceCharge * ratio);
+        cur.discountShare = Math.round(discount * ratio);
+        cur.totalOwed = Math.max(0, cur.baseAmount + cur.taxShare + cur.serviceShare - cur.discountShare);
       } else {
         cur.totalOwed = cur.baseAmount;
       }
@@ -234,18 +224,20 @@ export default function GuestSessionView() {
   };
 
   const handleNotifyPaid = async () => {
-    if (!selectedParticipant || !sessionId) return;
-    setHasNotifiedPaid(true);
+    if (!selectedParticipant || !sessionId || notifyingPaid) return;
+    setNotifyingPaid(true);
 
     try {
       // 1. Update participant status to PAID in database
-      await supabase
+      const { error: partErr } = await supabase
         .from('session_participants')
         .update({ status: 'PAID' })
         .eq('id', selectedParticipant.id);
 
+      if (partErr) throw partErr;
+
       // 2. Persist in payments table in database
-      await supabase
+      const { error: payErr } = await supabase
         .from('payments')
         .upsert({
           session_id: sessionId,
@@ -256,14 +248,18 @@ export default function GuestSessionView() {
           paid_at: new Date().toISOString(),
         }, { onConflict: 'session_id,participant_id' });
 
+      if (payErr) throw payErr;
+
       setParticipants((prev) =>
         prev.map((p) => (p.id === selectedParticipant.id ? { ...p, status: 'PAID' } : p))
       );
 
       showToast('Payment recorded in database & host notified! 🎉');
     } catch (e: any) {
-      console.warn('Failed to persist payment status in DB', e);
-      showToast('Payment notification sent to Host! 🎉');
+      console.error('Failed to persist payment status in DB', e);
+      alert(`Could not save payment status: ${e.message || 'Please try again'}`);
+    } finally {
+      setNotifyingPaid(false);
     }
   };
 
@@ -457,6 +453,18 @@ export default function GuestSessionView() {
                       <span className="font-semibold text-text-main">+{formatCurrency(selectedBreakdown.taxShare)}</span>
                     </div>
                   )}
+                  {selectedBreakdown.serviceShare > 0 && (
+                    <div className="flex justify-between pt-1 text-text-secondary">
+                      <span>Service Charge / Tip:</span>
+                      <span className="font-semibold text-text-main">+{formatCurrency(selectedBreakdown.serviceShare)}</span>
+                    </div>
+                  )}
+                  {selectedBreakdown.discountShare > 0 && (
+                    <div className="flex justify-between pt-1 text-success">
+                      <span>Discount Share:</span>
+                      <span className="font-semibold">-{formatCurrency(selectedBreakdown.discountShare)}</span>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -486,11 +494,11 @@ export default function GuestSessionView() {
 
                   <button
                     onClick={handleNotifyPaid}
-                    disabled={hasNotifiedPaid}
+                    disabled={notifyingPaid}
                     className="flex items-center justify-center gap-1.5 rounded-2xl bg-card py-3 text-xs font-bold text-text-secondary shadow-neu-sm hover:text-success hover:shadow-neu-inner-sm disabled:opacity-50"
                   >
                     <CheckCircle2 className="h-4 w-4" />
-                    {hasNotifiedPaid ? 'Notified Host! 🎉' : 'I have already paid'}
+                    {notifyingPaid ? 'Recording Payment...' : 'I have already paid'}
                   </button>
                 </div>
               </div>

@@ -73,8 +73,8 @@ export function calculateSessionShares(
     return shares;
   }
 
-  // If no items, divide grand_total equally among participants
-  if (!items || items.length === 0 || !allocations || allocations.length === 0) {
+  // If no items yet, divide grand_total equally among participants
+  if (!items || items.length === 0) {
     const total = session.grand_total || 0;
     const equalShare = Math.round(total / participants.length);
     for (const p of participants) {
@@ -85,7 +85,7 @@ export function calculateSessionShares(
 
   // Map allocations by item
   const allocByItem = new Map<string, { participant_id: string; quantity: number }[]>();
-  for (const a of allocations) {
+  for (const a of allocations || []) {
     const list = allocByItem.get(a.item_id) || [];
     list.push(a);
     allocByItem.set(a.item_id, list);
@@ -96,7 +96,9 @@ export function calculateSessionShares(
     baseAmounts.set(p.id, 0);
   }
 
+  let itemsSubtotal = 0;
   for (const item of items) {
+    itemsSubtotal += item.total_price || 0;
     const itemAllocs = allocByItem.get(item.id) || [];
     if (itemAllocs.length === 0) continue;
 
@@ -105,12 +107,12 @@ export function calculateSessionShares(
 
     for (const a of itemAllocs) {
       const pQty = a.quantity || 1;
-      const amount = Math.round((item.total_price * pQty) / totalQty);
+      const amount = Math.round(((item.total_price || 0) * pQty) / totalQty);
       baseAmounts.set(a.participant_id, (baseAmounts.get(a.participant_id) || 0) + amount);
     }
   }
 
-  const subtotal = session.subtotal || 1;
+  const subtotal = session.subtotal > 0 ? session.subtotal : itemsSubtotal;
   const tax = session.tax_total || 0;
   const service = session.service_charge || 0;
   const discount = session.discount || 0;

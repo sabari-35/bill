@@ -14,6 +14,7 @@ import {
   Sparkles,
   TrendingUp,
   BarChart3,
+  AlertCircle,
   X
 } from 'lucide-react';
 
@@ -52,14 +53,18 @@ export default function Dashboard() {
   const [sessionName, setSessionName] = useState('');
   const [sessionRestaurant, setSessionRestaurant] = useState('');
   const [sessionTable, setSessionTable] = useState('');
+  const [selectedAttendeeIds, setSelectedAttendeeIds] = useState<Set<string>>(new Set());
+  const [quickMemberName, setQuickMemberName] = useState('');
+  const [quickMemberPhone, setQuickMemberPhone] = useState('');
+  const [addingQuickMember, setAddingQuickMember] = useState(false);
   const [startingSession, setStartingSession] = useState(false);
+  const [hostUpiDefault, setHostUpiDefault] = useState('host@upi');
 
   // Expanded groups tracking
   const [expandedGroupIds, setExpandedGroupIds] = useState<Set<string>>(new Set());
 
   const loadDashboardData = useCallback(async () => {
     try {
-      setLoading(true);
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) {
         navigate('/login');
@@ -68,22 +73,32 @@ export default function Dashboard() {
 
       setUserName(user.user_metadata?.name || user.email?.split('@')[0] || 'Host');
 
-      // Optimized single joined query: fetch groups with their members and sessions together!
-      const { data: groupsData, error } = await supabase
-        .from('groups')
-        .select(`
-          *,
-          group_members(id, name, phone),
-          sessions(id, restaurant_name, table_number, status, grand_total, created_at)
-        `)
-        .eq('host_id', user.id)
-        .order('created_at', { ascending: false });
+      // Optimized single joined query: fetch groups with their members and sessions together + host profile!
+      const [groupsRes, profileRes] = await Promise.all([
+        supabase
+          .from('groups')
+          .select(`
+            *,
+            group_members(id, name, phone),
+            sessions(id, restaurant_name, table_number, status, grand_total, created_at)
+          `)
+          .eq('host_id', user.id)
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('profiles')
+          .select('upi_id')
+          .eq('id', user.id)
+          .single(),
+      ]);
 
-      if (error) throw error;
+      if (groupsRes.error) throw groupsRes.error;
+      if (profileRes.data?.upi_id) {
+        setHostUpiDefault(profileRes.data.upi_id);
+      }
 
-      if (groupsData) {
+      if (groupsRes.data) {
         // Sort nested sessions by created_at desc
-        const formatted = groupsData.map((g: any) => ({
+        const formatted = groupsRes.data.map((g: any) => ({
           ...g,
           group_members: g.group_members || [],
           sessions: (g.sessions || []).sort(
@@ -125,12 +140,55 @@ export default function Dashboard() {
     setSessionName('');
     setSessionRestaurant(grp.restaurant_name || '');
     setSessionTable('');
+    setQuickMemberName('');
+    setQuickMemberPhone('');
+    setSelectedAttendeeIds(new Set(grp.group_members.map((m) => m.id)));
+  };
+
+  const handleQuickAddModalMember = async () => {
+    if (!sessionModalGroup || !quickMemberName.trim()) return;
+    setAddingQuickMember(true);
+    try {
+      const { data, error } = await supabase
+        .from('group_members')
+        .insert([
+          {
+            group_id: sessionModalGroup.id,
+            name: quickMemberName.trim(),
+            phone: quickMemberPhone.trim() || null,
+            status: 'JOINED',
+          },
+        ])
+        .select('id, name, phone')
+        .single();
+
+      if (error) throw error;
+      if (data) {
+        const updatedMembers = [...sessionModalGroup.group_members, data];
+        const updatedGroup = { ...sessionModalGroup, group_members: updatedMembers };
+        setSessionModalGroup(updatedGroup);
+        setGroups((prev) => prev.map((g) => (g.id === updatedGroup.id ? updatedGroup : g)));
+        setSelectedAttendeeIds((prev) => new Set([...prev, data.id]));
+        setQuickMemberName('');
+        setQuickMemberPhone('');
+      }
+    } catch (err: any) {
+      alert(`Error adding member: ${err.message}`);
+    } finally {
+      setAddingQuickMember(false);
+    }
   };
 
   // Create session with custom name & details
   const handleLaunchSession = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!sessionModalGroup) return;
+
+    const attendees = sessionModalGroup.group_members.filter((m) => selectedAttendeeIds.has(m.id));
+    if (attendees.length === 0) {
+      alert('Please add and select at least 1 member before creating a bill.');
+      return;
+    }
 
     setStartingSession(true);
     try {
@@ -157,7 +215,7 @@ export default function Dashboard() {
             subtotal: 0,
             grand_total: 0,
             tax_percent: 5.0,
-            host_upi_id: 'host@upi',
+            host_upi_id: hostUpiDefault,
           },
         ])
         .select()
@@ -165,16 +223,15 @@ export default function Dashboard() {
 
       if (sessErr) throw sessErr;
 
-      // Add all group members as participants in the session
-      if (sessionModalGroup.group_members.length > 0) {
-        const participantRows = sessionModalGroup.group_members.map((m) => ({
-          session_id: newSession.id,
-          group_member_id: m.id,
-          status: 'JOINED',
-        }));
+      // Add selected members as participants in the session
+      const participantRows = attendees.map((m) => ({
+        session_id: newSession.id,
+        group_member_id: m.id,
+        status: 'JOINED',
+      }));
 
-        await supabase.from('session_participants').insert(participantRows);
-      }
+      const { error: partErr } = await supabase.from('session_participants').insert(participantRows);
+      if (partErr) throw partErr;
 
       // Navigate straight to the session workspace!
       navigate(`/sessions/${newSession.id}`);
@@ -454,7 +511,7 @@ export default function Dashboard() {
         {/* Modal: Ask for Session Name when Starting Session */}
         {sessionModalGroup && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
-            <div className="w-full max-w-md rounded-3xl bg-card p-6 sm:p-8 shadow-neu-outer animate-in fade-in zoom-in-95">
+            <div className="w-full max-w-md rounded-3xl bg-card p-6 sm:p-8 shadow-neu-outer animate-in fade-in zoom-in-95 max-h-[90vh] overflow-y-auto">
               <div className="flex items-center justify-between mb-4">
                 <div>
                   <h3 className="text-xl font-bold font-display text-text-main">
@@ -520,8 +577,115 @@ export default function Dashboard() {
                   </div>
                 </div>
 
-                <div className="p-3 rounded-2xl bg-card shadow-neu-inner text-xs text-text-secondary">
-                  👥 <strong>{sessionModalGroup.group_members.length} members</strong> from {sessionModalGroup.name} will be added to this bill session.
+                {/* Mandatory Members Selection & Quick Add */}
+                <div className="flex flex-col gap-2.5 rounded-2xl bg-card p-3.5 shadow-neu-inner">
+                  <div className="flex items-center justify-between text-xs font-bold text-text-secondary">
+                    <span>
+                      Attending Members ({selectedAttendeeIds.size}/{sessionModalGroup.group_members.length}){' '}
+                      <span className="text-danger">*</span>
+                    </span>
+                    {sessionModalGroup.group_members.length > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedAttendeeIds(new Set(sessionModalGroup.group_members.map((m) => m.id)))
+                        }
+                        className="text-primary hover:underline text-[11px]"
+                      >
+                        Select All
+                      </button>
+                    ) : (
+                      <Link
+                        to={`/groups/${sessionModalGroup.id}/members`}
+                        className="text-primary hover:underline text-[11px]"
+                      >
+                        Manage Group →
+                      </Link>
+                    )}
+                  </div>
+
+                  {sessionModalGroup.group_members.length === 0 ? (
+                    <div className="flex items-start gap-2 rounded-xl bg-warning/10 border border-warning/30 p-2.5 text-xs font-medium text-warning">
+                      <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                      <span>
+                        Adding at least 1 member is mandatory before creating a bill. Add a member below to continue.
+                      </span>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap gap-1.5 pt-0.5">
+                        {sessionModalGroup.group_members.map((m) => {
+                          const isSelected = selectedAttendeeIds.has(m.id);
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onClick={() => {
+                                setSelectedAttendeeIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(m.id)) next.delete(m.id);
+                                  else next.add(m.id);
+                                  return next;
+                                });
+                              }}
+                              className={`rounded-xl px-2.5 py-1 text-xs font-semibold transition-all ${
+                                isSelected
+                                  ? 'bg-primary text-white shadow-neu-inner-sm'
+                                  : 'bg-card text-text-secondary shadow-neu-sm'
+                              }`}
+                            >
+                              {m.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {selectedAttendeeIds.size === 0 && (
+                        <div className="flex items-center gap-2 rounded-xl bg-warning/10 border border-warning/30 p-2 text-[11px] font-medium text-warning">
+                          <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                          <span>Select at least 1 member to start this bill.</span>
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  {/* Quick-Add Member inside modal */}
+                  <div className="flex items-center gap-1.5 pt-2 border-t border-text-secondary/10">
+                    <input
+                      type="text"
+                      value={quickMemberName}
+                      onChange={(e) => setQuickMemberName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleQuickAddModalMember();
+                        }
+                      }}
+                      placeholder="+ Member Name"
+                      className="flex-1 min-w-0 rounded-xl border-none bg-card p-2 px-2.5 text-xs shadow-neu-inner outline-none"
+                    />
+                    <input
+                      type="tel"
+                      value={quickMemberPhone}
+                      onChange={(e) => setQuickMemberPhone(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleQuickAddModalMember();
+                        }
+                      }}
+                      placeholder="Phone (Opt.)"
+                      className="w-24 rounded-xl border-none bg-card p-2 px-2.5 text-xs shadow-neu-inner outline-none font-sans"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleQuickAddModalMember}
+                      disabled={addingQuickMember || !quickMemberName.trim()}
+                      className="rounded-xl bg-card px-2.5 py-2 text-xs font-bold text-primary shadow-neu-sm hover:shadow-neu-inner-sm disabled:opacity-40 shrink-0"
+                    >
+                      {addingQuickMember ? '...' : '+ Add'}
+                    </button>
+                  </div>
                 </div>
 
                 <div className="flex items-center gap-2 pt-2">
@@ -534,11 +698,15 @@ export default function Dashboard() {
                   </button>
                   <button
                     type="submit"
-                    disabled={startingSession || !sessionName.trim()}
-                    className="flex-1 flex items-center justify-center gap-2 rounded-2xl bg-primary py-3.5 text-sm font-bold text-white shadow-neu-sm hover:bg-primary-hover disabled:opacity-50"
+                    disabled={startingSession || !sessionName.trim() || selectedAttendeeIds.size === 0}
+                    className="flex-1 flex items-center justify-center gap-2 rounded-2xl bg-primary py-3.5 text-sm font-bold text-white shadow-neu-sm hover:bg-primary-hover disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <Play className="h-4 w-4 fill-current" />
-                    {startingSession ? 'Launching...' : 'Launch Session'}
+                    {startingSession
+                      ? 'Launching...'
+                      : selectedAttendeeIds.size === 0
+                      ? 'Add Member First'
+                      : 'Launch Session'}
                   </button>
                 </div>
               </form>

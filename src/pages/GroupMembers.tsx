@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import Layout from '../components/Layout';
@@ -81,6 +81,7 @@ export default function GroupMembers() {
   const [memberPhone, setMemberPhone] = useState('');
   const [addingMember, setAddingMember] = useState(false);
   const [notification, setNotification] = useState<string | null>(null);
+  const memberNameInputRef = useRef<HTMLInputElement>(null);
 
   // Frequent dining friends across other groups for fast 1-click addition
   const [frequentFriends, setFrequentFriends] = useState<{ name: string; phone: string | null }[]>([]);
@@ -360,6 +361,12 @@ export default function GroupMembers() {
   };
 
   const handleRemoveMember = async (memberId: string, name: string) => {
+    const memberSummary = groupAnalytics?.members.find((m) => m.memberId === memberId);
+    if (memberSummary && memberSummary.sessions.length > 0) {
+      alert(`Cannot remove ${name} because they are already part of ${memberSummary.sessions.length} bill session(s).`);
+      return;
+    }
+
     if (!confirm(`Remove ${name} from this group?`)) return;
 
     try {
@@ -371,6 +378,12 @@ export default function GroupMembers() {
       if (deleteError) throw deleteError;
 
       setMembers((prev) => prev.filter((m) => m.id !== memberId));
+      setSelectedAttendeeIds((prev) => {
+        const next = new Set(prev);
+        next.delete(memberId);
+        return next;
+      });
+      await fetchGroupDetails();
       showNotification(`${name} removed.`);
     } catch (err: any) {
       alert(`Error removing member: ${err.message}`);
@@ -403,8 +416,14 @@ export default function GroupMembers() {
     window.open(url, '_blank');
   };
 
-  // Open modal asking for Session Name
+  // Open modal asking for Session Name (enforces at least 1 member first)
   const handleOpenStartSessionModal = () => {
+    if (members.length === 0) {
+      showNotification('⚠️ Please add at least 1 member to this group before creating a bill!');
+      memberNameInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setTimeout(() => memberNameInputRef.current?.focus(), 250);
+      return;
+    }
     setSessionName('');
     setSessionRestaurant(group?.restaurant_name || '');
     setSessionTable('');
@@ -415,6 +434,12 @@ export default function GroupMembers() {
   const handleLaunchSession = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!group) return;
+
+    const attendeeList = members.filter((m) => selectedAttendeeIds.has(m.id));
+    if (attendeeList.length === 0) {
+      alert('At least 1 member must be added and selected before creating a bill.');
+      return;
+    }
 
     setStartingSession(true);
     try {
@@ -441,6 +466,8 @@ export default function GroupMembers() {
             status: 'DRAFT',
             subtotal: 0,
             grand_total: 0,
+            tax_percent: 5.0,
+            host_upi_id: hostUpi || 'host@upi',
           },
         ])
         .select()
@@ -449,16 +476,14 @@ export default function GroupMembers() {
       if (sessionError) throw sessionError;
 
       // Add selected attendees as participants
-      const attendeeList = members.filter((m) => selectedAttendeeIds.has(m.id));
-      if (attendeeList.length > 0) {
-        const participantRows = attendeeList.map((m) => ({
-          session_id: newSession.id,
-          group_member_id: m.id,
-          status: 'JOINED',
-        }));
+      const participantRows = attendeeList.map((m) => ({
+        session_id: newSession.id,
+        group_member_id: m.id,
+        status: 'JOINED',
+      }));
 
-        await supabase.from('session_participants').insert(participantRows);
-      }
+      const { error: partErr } = await supabase.from('session_participants').insert(participantRows);
+      if (partErr) throw partErr;
 
       // Navigate straight to the session workspace!
       navigate(`/sessions/${newSession.id}`);
@@ -539,14 +564,25 @@ export default function GroupMembers() {
             </div>
           </div>
 
-          {/* Quick Start Session Button (Triggers Session Name Dialog) */}
-          <button
-            onClick={handleOpenStartSessionModal}
-            className="flex items-center gap-2 rounded-2xl bg-primary px-6 py-3.5 text-sm font-bold text-white shadow-neu-sm transition-all hover:bg-primary-hover hover:shadow-neu-inner-sm"
-          >
-            <Play className="h-4 w-4 fill-current" />
-            Start Bill Session
-          </button>
+          {/* Quick Start Session Button (Requires >= 1 member) */}
+          <div className="flex flex-col items-end gap-1">
+            <button
+              onClick={handleOpenStartSessionModal}
+              className={`flex items-center gap-2 rounded-2xl px-6 py-3.5 text-sm font-bold shadow-neu-sm transition-all ${
+                members.length === 0
+                  ? 'bg-card text-text-secondary border border-warning/40 hover:text-warning'
+                  : 'bg-primary text-white hover:bg-primary-hover hover:shadow-neu-inner-sm'
+              }`}
+            >
+              <Play className="h-4 w-4 fill-current" />
+              Start Bill Session
+            </button>
+            {members.length === 0 && (
+              <span className="text-[11px] font-semibold text-warning">
+                Add at least 1 member first to start a bill
+              </span>
+            )}
+          </div>
         </div>
 
         {/* Group Analytics Overview Cards */}
@@ -988,6 +1024,7 @@ export default function GroupMembers() {
                     Friend's Name <span className="text-danger">*</span>
                   </label>
                   <input
+                    ref={memberNameInputRef}
                     type="text"
                     value={memberName}
                     onChange={(e) => setMemberName(e.target.value)}
@@ -1046,7 +1083,7 @@ export default function GroupMembers() {
         {/* Modal: Ask for Session Name when Starting Session */}
         {isStartSessionModalOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
-            <div className="w-full max-w-md rounded-3xl bg-card p-6 sm:p-8 shadow-neu-outer animate-in fade-in zoom-in-95">
+            <div className="w-full max-w-md rounded-3xl bg-card p-6 sm:p-8 shadow-neu-outer animate-in fade-in zoom-in-95 max-h-[90vh] overflow-y-auto">
               <div className="flex items-center justify-between mb-4">
                 <div>
                   <h3 className="text-xl font-bold font-display text-text-main">
@@ -1116,7 +1153,10 @@ export default function GroupMembers() {
                 {members.length > 0 && (
                   <div className="flex flex-col gap-2 rounded-2xl bg-card p-3.5 shadow-neu-inner">
                     <div className="flex items-center justify-between text-xs font-bold text-text-secondary">
-                      <span>Attending this session ({selectedAttendeeIds.size}/{members.length}):</span>
+                      <span>
+                        Attending this session ({selectedAttendeeIds.size}/{members.length}):{' '}
+                        <span className="text-danger">*</span>
+                      </span>
                       <button
                         type="button"
                         onClick={() => setSelectedAttendeeIds(new Set(members.map((m) => m.id)))}
@@ -1152,6 +1192,13 @@ export default function GroupMembers() {
                         );
                       })}
                     </div>
+
+                    {selectedAttendeeIds.size === 0 && (
+                      <div className="flex items-center gap-2 rounded-xl bg-warning/10 border border-warning/30 p-2 text-[11px] font-medium text-warning">
+                        <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                        <span>Select at least 1 attending member to create this bill.</span>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -1165,11 +1212,15 @@ export default function GroupMembers() {
                   </button>
                   <button
                     type="submit"
-                    disabled={startingSession || !sessionName.trim()}
-                    className="flex-1 flex items-center justify-center gap-2 rounded-2xl bg-primary py-3.5 text-sm font-bold text-white shadow-neu-sm hover:bg-primary-hover disabled:opacity-50"
+                    disabled={startingSession || !sessionName.trim() || selectedAttendeeIds.size === 0}
+                    className="flex-1 flex items-center justify-center gap-2 rounded-2xl bg-primary py-3.5 text-sm font-bold text-white shadow-neu-sm hover:bg-primary-hover disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <Play className="h-4 w-4 fill-current" />
-                    {startingSession ? 'Launching...' : 'Launch Session'}
+                    {startingSession
+                      ? 'Launching...'
+                      : selectedAttendeeIds.size === 0
+                      ? 'Select Member'
+                      : 'Launch Session'}
                   </button>
                 </div>
               </form>

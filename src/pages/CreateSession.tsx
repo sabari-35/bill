@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import Layout from '../components/Layout';
-import { ArrowLeft, Utensils, Users, Play, Plus, Check } from 'lucide-react';
+import { ArrowLeft, Utensils, Users, Play, Plus, Check, AlertCircle, X, UserPlus } from 'lucide-react';
 
 interface Group {
   id: string;
@@ -14,6 +14,13 @@ interface GroupMember {
   id: string;
   name: string;
   phone: string | null;
+}
+
+interface PendingMember {
+  tempId: string;
+  name: string;
+  phone: string | null;
+  isHost?: boolean;
 }
 
 export default function CreateSession() {
@@ -29,6 +36,9 @@ export default function CreateSession() {
   // Group members and selection
   const [groupMembers, setGroupMembers] = useState<GroupMember[]>([]);
   const [selectedMemberIds, setSelectedMemberIds] = useState<Set<string>>(new Set());
+  const [pendingNewMembers, setPendingNewMembers] = useState<PendingMember[]>([]);
+  const [hostDisplayName, setHostDisplayName] = useState<string>('Host (Me)');
+  const [hostUpiDefault, setHostUpiDefault] = useState<string>('host@upi');
 
   // Quick new member
   const [newMemberName, setNewMemberName] = useState('');
@@ -43,52 +53,68 @@ export default function CreateSession() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    let active = true;
     async function loadGroups() {
       try {
-        setLoading(true);
         const { data: { user } } = await supabase.auth.getUser();
         if (!user) {
           navigate('/login');
           return;
         }
+        if (!active) return;
 
-        const { data, error: groupErr } = await supabase
-          .from('groups')
-          .select('*')
-          .eq('host_id', user.id)
-          .order('created_at', { ascending: false });
+        setHostDisplayName(user.user_metadata?.name || user.email?.split('@')[0] || 'Host (Me)');
 
-        if (groupErr) throw groupErr;
-        setGroups(data || []);
+        const [groupsRes, profileRes] = await Promise.all([
+          supabase
+            .from('groups')
+            .select('*')
+            .eq('host_id', user.id)
+            .order('created_at', { ascending: false }),
+          supabase
+            .from('profiles')
+            .select('upi_id')
+            .eq('id', user.id)
+            .single(),
+        ]);
+
+        if (!active) return;
+        if (groupsRes.error) throw groupsRes.error;
+        const data = groupsRes.data || [];
+        setGroups(data);
+
+        if (profileRes.data?.upi_id) {
+          setHostUpiDefault(profileRes.data.upi_id);
+        }
 
         if (preselectedGroupId) {
           setSelectedGroupId(preselectedGroupId);
-        } else if (data && data.length > 0) {
+        } else if (data.length > 0) {
           setSelectedGroupId(data[0].id);
         } else {
           setIsCreatingNewGroup(true);
         }
       } catch (err: any) {
-        setError(err.message || 'Failed to load groups');
+        if (active) setError(err.message || 'Failed to load groups');
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     }
 
     loadGroups();
+    return () => { active = false; };
   }, [navigate, preselectedGroupId]);
 
   // When selectedGroupId changes, fetch its members and update restaurant name default
   useEffect(() => {
+    let active = true;
     if (!selectedGroupId || isCreatingNewGroup) {
-      setGroupMembers([]);
-      setSelectedMemberIds(new Set());
       return;
     }
 
     const currentGroup = groups.find((g) => g.id === selectedGroupId);
-    if (currentGroup && currentGroup.restaurant_name && !restaurantName) {
-      setRestaurantName(currentGroup.restaurant_name);
+    if (currentGroup && currentGroup.restaurant_name) {
+      setRestaurantName((prev) => prev || currentGroup.restaurant_name || '');
     }
 
     async function loadMembers() {
@@ -98,7 +124,7 @@ export default function CreateSession() {
         .eq('group_id', selectedGroupId)
         .order('created_at', { ascending: true });
 
-      if (!error && data) {
+      if (active && !error && data) {
         setGroupMembers(data);
         // Default select all members
         setSelectedMemberIds(new Set(data.map((m) => m.id)));
@@ -106,6 +132,7 @@ export default function CreateSession() {
     }
 
     loadMembers();
+    return () => { active = false; };
   }, [selectedGroupId, isCreatingNewGroup, groups]);
 
   const toggleMemberSelection = (id: string) => {
@@ -124,9 +151,27 @@ export default function CreateSession() {
     setSelectedMemberIds(new Set(groupMembers.map((m) => m.id)));
   };
 
-  const handleQuickAddMember = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newMemberName.trim() || !selectedGroupId) return;
+  const handleQuickAddMember = async (e?: React.SyntheticEvent) => {
+    if (e) e.preventDefault();
+    const trimmedName = newMemberName.trim();
+    if (!trimmedName) return;
+
+    if (isCreatingNewGroup || groups.length === 0) {
+      setPendingNewMembers((prev) => [
+        ...prev,
+        {
+          tempId: `${Date.now()}-${Math.random()}`,
+          name: trimmedName,
+          phone: newMemberPhone.trim() || null,
+        },
+      ]);
+      setNewMemberName('');
+      setNewMemberPhone('');
+      setError(null);
+      return;
+    }
+
+    if (!selectedGroupId) return;
 
     try {
       const { data, error } = await supabase
@@ -134,7 +179,7 @@ export default function CreateSession() {
         .insert([
           {
             group_id: selectedGroupId,
-            name: newMemberName.trim(),
+            name: trimmedName,
             phone: newMemberPhone.trim() || null,
             status: 'JOINED',
           },
@@ -148,16 +193,44 @@ export default function CreateSession() {
         setSelectedMemberIds((prev) => new Set([...prev, data.id]));
         setNewMemberName('');
         setNewMemberPhone('');
+        setError(null);
       }
     } catch (err: any) {
-      alert(`Error adding member: ${err.message}`);
+      setError(`Error adding member: ${err.message}`);
     }
   };
 
+  const handleAddHostToPending = () => {
+    if (pendingNewMembers.some((m) => m.isHost)) return;
+    setPendingNewMembers((prev) => [
+      {
+        tempId: `host-${Date.now()}`,
+        name: hostDisplayName,
+        phone: null,
+        isHost: true,
+      },
+      ...prev,
+    ]);
+    setError(null);
+  };
+
+  const handleRemovePendingMember = (tempId: string) => {
+    setPendingNewMembers((prev) => prev.filter((m) => m.tempId !== tempId));
+  };
+
+  const isNewGroupMode = isCreatingNewGroup || groups.length === 0;
+  const activeMemberCount = isNewGroupMode ? pendingNewMembers.length : selectedMemberIds.size;
+
   const handleCreateSession = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSubmitting(true);
     setError(null);
+
+    if (activeMemberCount === 0) {
+      setError('Please add and select at least 1 member before creating a bill.');
+      return;
+    }
+
+    setSubmitting(true);
 
     try {
       const { data: { user } } = await supabase.auth.getUser();
@@ -167,11 +240,18 @@ export default function CreateSession() {
       }
 
       let activeGroupId = selectedGroupId;
+      let membersToAttach = Array.from(selectedMemberIds);
 
       // If user chose to create a new group on the fly
-      if (isCreatingNewGroup || !activeGroupId) {
+      if (isNewGroupMode || !activeGroupId) {
         if (!newGroupName.trim()) {
           setError('Please provide a name for the group.');
+          setSubmitting(false);
+          return;
+        }
+
+        if (pendingNewMembers.length === 0) {
+          setError('Please add at least 1 member to the group before creating a bill.');
           setSubmitting(false);
           return;
         }
@@ -191,24 +271,27 @@ export default function CreateSession() {
         if (groupErr) throw groupErr;
         activeGroupId = newGroup.id;
 
-        // Add Host as first member if no members exist
-        const hostName = user.user_metadata?.name || 'Host (Me)';
-        const { data: hostMember } = await supabase
-          .from('group_members')
-          .insert([
-            {
-              group_id: activeGroupId,
-              name: hostName,
-              user_id: user.id,
-              status: 'JOINED',
-            },
-          ])
-          .select()
-          .single();
+        const memberRows = pendingNewMembers.map((m) => ({
+          group_id: activeGroupId,
+          name: m.name,
+          phone: m.phone,
+          user_id: m.isHost ? user.id : null,
+          status: 'JOINED',
+        }));
 
-        if (hostMember) {
-          selectedMemberIds.add(hostMember.id);
-        }
+        const { data: createdMembers, error: memErr } = await supabase
+          .from('group_members')
+          .insert(memberRows)
+          .select();
+
+        if (memErr) throw memErr;
+        membersToAttach = (createdMembers || []).map((m) => m.id);
+      }
+
+      if (membersToAttach.length === 0) {
+        setError('At least 1 member is required before creating a bill.');
+        setSubmitting(false);
+        return;
       }
 
       // 1. Create the session
@@ -225,7 +308,7 @@ export default function CreateSession() {
             subtotal: 0,
             grand_total: 0,
             tax_percent: 5.0,
-            host_upi_id: 'host@upi',
+            host_upi_id: hostUpiDefault,
           },
         ])
         .select()
@@ -234,16 +317,17 @@ export default function CreateSession() {
       if (sessionErr) throw sessionErr;
 
       // 2. Add selected members as participants
-      const membersToAttach = Array.from(selectedMemberIds);
-      if (membersToAttach.length > 0) {
-        const participantRows = membersToAttach.map((memberId) => ({
-          session_id: sessionData.id,
-          group_member_id: memberId,
-          status: 'JOINED',
-        }));
+      const participantRows = membersToAttach.map((memberId) => ({
+        session_id: sessionData.id,
+        group_member_id: memberId,
+        status: 'JOINED',
+      }));
 
-        await supabase.from('session_participants').insert(participantRows);
-      }
+      const { error: partErr } = await supabase
+        .from('session_participants')
+        .insert(participantRows);
+
+      if (partErr) throw partErr;
 
       // Done! Redirect to the session workspace
       navigate(`/sessions/${sessionData.id}`);
@@ -380,53 +464,109 @@ export default function CreateSession() {
               </div>
             </div>
 
-            {/* Step 3: Who is Dining? (Participants) */}
-            {!isCreatingNewGroup && selectedGroupId && (
+            {/* Step 3: Who is Dining? (Mandatory Participants) */}
+            {(isNewGroupMode || selectedGroupId) && (
               <div className="flex flex-col gap-3 rounded-2xl bg-card p-4 shadow-neu-inner">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold text-text-main font-display">
-                    Attending Members ({selectedMemberIds.size}/{groupMembers.length})
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-text-main font-display flex items-center gap-1.5">
+                    <span>
+                      {isNewGroupMode
+                        ? `Group Members (${pendingNewMembers.length})`
+                        : `Attending Members (${selectedMemberIds.size}/${groupMembers.length})`}
+                    </span>
+                    <span className="text-danger">*</span>
                   </label>
-                  <button
-                    type="button"
-                    onClick={selectAllMembers}
-                    className="text-xs font-semibold text-primary hover:underline"
-                  >
-                    Select All
-                  </button>
+                  {isNewGroupMode ? (
+                    !pendingNewMembers.some((m) => m.isHost) && (
+                      <button
+                        type="button"
+                        onClick={handleAddHostToPending}
+                        className="flex items-center gap-1 text-xs font-semibold text-primary hover:underline"
+                      >
+                        <UserPlus className="h-3.5 w-3.5" />
+                        + Add Myself ({hostDisplayName})
+                      </button>
+                    )
+                  ) : (
+                    groupMembers.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={selectAllMembers}
+                        className="text-xs font-semibold text-primary hover:underline"
+                      >
+                        Select All
+                      </button>
+                    )
+                  )}
                 </div>
 
-                {groupMembers.length === 0 ? (
-                  <p className="text-xs text-text-secondary">
-                    No members in this group yet. Add friends below to include them in the bill.
-                  </p>
-                ) : (
-                  <div className="flex flex-wrap gap-2 pt-1">
-                    {groupMembers.map((m) => {
-                      const isSelected = selectedMemberIds.has(m.id);
-                      return (
-                        <button
-                          type="button"
-                          key={m.id}
-                          onClick={() => toggleMemberSelection(m.id)}
-                          className={`flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-all ${
-                            isSelected
-                              ? 'bg-primary text-white shadow-neu-sm'
-                              : 'bg-card text-text-secondary shadow-neu-sm hover:text-text-main'
-                          }`}
+                {isNewGroupMode ? (
+                  pendingNewMembers.length === 0 ? (
+                    <div className="flex items-center gap-2 rounded-xl bg-warning/10 border border-warning/30 p-3 text-xs font-medium text-warning">
+                      <AlertCircle className="h-4 w-4 shrink-0" />
+                      <span>Adding at least 1 member is mandatory before creating a bill. Add diners below.</span>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {pendingNewMembers.map((m) => (
+                        <div
+                          key={m.tempId}
+                          className="flex items-center gap-2 rounded-xl bg-primary text-white px-3 py-1.5 text-xs font-semibold shadow-neu-sm"
                         >
-                          <div
-                            className={`flex h-4 w-4 items-center justify-center rounded-full border ${
-                              isSelected ? 'border-white bg-white/20' : 'border-text-secondary/40'
+                          <span>{m.name}</span>
+                          {m.phone && <span className="opacity-80 text-[10px]">({m.phone})</span>}
+                          <button
+                            type="button"
+                            onClick={() => handleRemovePendingMember(m.tempId)}
+                            className="rounded-full hover:bg-white/20 p-0.5"
+                            title="Remove member"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )
+                ) : groupMembers.length === 0 ? (
+                  <div className="flex items-center gap-2 rounded-xl bg-warning/10 border border-warning/30 p-3 text-xs font-medium text-warning">
+                    <AlertCircle className="h-4 w-4 shrink-0" />
+                    <span>No members in this group yet. Adding at least 1 member is mandatory before creating a bill.</span>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {groupMembers.map((m) => {
+                        const isSelected = selectedMemberIds.has(m.id);
+                        return (
+                          <button
+                            type="button"
+                            key={m.id}
+                            onClick={() => toggleMemberSelection(m.id)}
+                            className={`flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-all ${
+                              isSelected
+                                ? 'bg-primary text-white shadow-neu-sm'
+                                : 'bg-card text-text-secondary shadow-neu-sm hover:text-text-main'
                             }`}
                           >
-                            {isSelected && <Check className="h-3 w-3 text-white" />}
-                          </div>
-                          {m.name}
-                        </button>
-                      );
-                    })}
-                  </div>
+                            <div
+                              className={`flex h-4 w-4 items-center justify-center rounded-full border ${
+                                isSelected ? 'border-white bg-white/20' : 'border-text-secondary/40'
+                              }`}
+                            >
+                              {isSelected && <Check className="h-3 w-3 text-white" />}
+                            </div>
+                            {m.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {selectedMemberIds.size === 0 && (
+                      <div className="flex items-center gap-2 rounded-xl bg-warning/10 border border-warning/30 p-2.5 text-xs font-medium text-warning">
+                        <AlertCircle className="h-4 w-4 shrink-0" />
+                        <span>Select at least 1 member to participate in this bill.</span>
+                      </div>
+                    )}
+                  </>
                 )}
 
                 {/* Quick Add Person */}
@@ -435,19 +575,31 @@ export default function CreateSession() {
                     type="text"
                     value={newMemberName}
                     onChange={(e) => setNewMemberName(e.target.value)}
-                    placeholder="+ Name"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleQuickAddMember();
+                      }
+                    }}
+                    placeholder="+ Friend Name (Required to add)"
                     className="flex-1 rounded-xl border-none bg-card p-2 px-3 text-xs shadow-neu-inner outline-none"
                   />
                   <input
                     type="tel"
                     value={newMemberPhone}
                     onChange={(e) => setNewMemberPhone(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleQuickAddMember();
+                      }
+                    }}
                     placeholder="WhatsApp No. (Optional)"
                     className="flex-1 rounded-xl border-none bg-card p-2 px-3 text-xs shadow-neu-inner outline-none font-sans"
                   />
                   <button
                     type="button"
-                    onClick={handleQuickAddMember}
+                    onClick={() => handleQuickAddMember()}
                     disabled={!newMemberName.trim()}
                     className="rounded-xl bg-card px-3 py-2 text-xs font-bold text-primary shadow-neu-sm hover:shadow-neu-inner-sm disabled:opacity-40"
                   >
@@ -467,11 +619,15 @@ export default function CreateSession() {
             {/* Launch Button */}
             <button
               type="submit"
-              disabled={submitting}
-              className="mt-2 flex items-center justify-center gap-2 rounded-2xl bg-primary py-4 text-base font-bold text-white shadow-neu-sm transition-all hover:bg-primary-hover hover:shadow-neu-inner-sm disabled:opacity-50"
+              disabled={submitting || activeMemberCount === 0}
+              className="mt-2 flex items-center justify-center gap-2 rounded-2xl bg-primary py-4 text-base font-bold text-white shadow-neu-sm transition-all hover:bg-primary-hover hover:shadow-neu-inner-sm disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Play className="h-5 w-5 fill-current" />
-              {submitting ? 'Launching Bill Session...' : 'Start Bill Splitting'}
+              {submitting
+                ? 'Launching Bill Session...'
+                : activeMemberCount === 0
+                ? 'Add at least 1 member to Start'
+                : 'Start Bill Splitting'}
             </button>
           </form>
         </div>

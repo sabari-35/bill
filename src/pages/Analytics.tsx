@@ -112,7 +112,7 @@ export default function Analytics() {
 
       // 2. Persist in payments table
       if (newStatus === 'PAID') {
-        await supabase
+        const { error: payErr } = await supabase
           .from('payments')
           .upsert({
             session_id: sessionId,
@@ -122,12 +122,14 @@ export default function Analytics() {
             status: 'SUCCESS',
             paid_at: new Date().toISOString(),
           }, { onConflict: 'session_id,participant_id' });
+        if (payErr) throw payErr;
       } else {
-        await supabase
+        const { error: payErr } = await supabase
           .from('payments')
           .update({ status: 'CANCELLED' })
           .eq('session_id', sessionId)
           .eq('participant_id', participantId);
+        if (payErr) throw payErr;
       }
 
       // Reload fresh data from DB
@@ -586,19 +588,19 @@ export default function Analytics() {
                     </div>
 
                     {/* Action Bar: WhatsApp Reminder & UPI QR */}
-                    <div className="flex items-center justify-end gap-2 pt-1">
-                      {/* WhatsApp Reminder */}
-                      <button
-                        onClick={() => handleSendWhatsAppReminder(member)}
-                        className="flex items-center gap-1.5 rounded-xl bg-card px-3 py-1.5 text-xs font-bold text-success shadow-neu-sm hover:shadow-neu-inner transition-all border border-success/30"
-                        title="Send WhatsApp Reminder"
-                      >
-                        <WhatsAppIcon className="h-3.5 w-3.5 text-[#25D366]" />
-                        <span>Send WhatsApp Reminder</span>
-                      </button>
+                    {member.totalPending > 0 && (
+                      <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                        {/* WhatsApp Reminder */}
+                        <button
+                          onClick={() => handleSendWhatsAppReminder(member)}
+                          className="flex items-center gap-1.5 rounded-xl bg-card px-3 py-1.5 text-xs font-bold text-success shadow-neu-sm hover:shadow-neu-inner transition-all border border-success/30"
+                          title="Send WhatsApp Reminder"
+                        >
+                          <WhatsAppIcon className="h-3.5 w-3.5 text-[#25D366]" />
+                          <span>Send WhatsApp Reminder</span>
+                        </button>
 
-                      {/* Pay QR Modal Trigger */}
-                      {member.totalPending > 0 && (
+                        {/* Pay QR Modal Trigger */}
                         <button
                           onClick={() => setQrModalMember(member)}
                           className="flex items-center gap-1.5 rounded-xl bg-card px-3 py-1.5 text-xs font-bold text-primary shadow-neu-sm hover:shadow-neu-inner transition-all"
@@ -607,8 +609,8 @@ export default function Analytics() {
                           <QrCode className="h-3.5 w-3.5" />
                           <span>View UPI QR</span>
                         </button>
-                      )}
-                    </div>
+                      </div>
+                    )}
 
                     {/* Expandable Session Breakdown */}
                     {isExpanded && (

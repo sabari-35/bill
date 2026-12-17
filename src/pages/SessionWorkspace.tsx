@@ -98,77 +98,24 @@ export default function SessionWorkspace() {
   const { sessionId } = useParams<{ sessionId: string }>();
   const navigate = useNavigate();
 
-  const [session, setSession] = useState<SessionData | null>(() => {
-    // Instant cache retrieval to prevent reload 404
-    try {
-      const cached = sessionStorage.getItem(`splitbill_cache_sess_${sessionId}`);
-      return cached ? JSON.parse(cached) : null;
-    } catch {
-      return null;
-    }
-  });
-
+  const [session, setSession] = useState<SessionData | null>(null);
   const [participants, setParticipants] = useState<Participant[]>([]);
   const [items, setItems] = useState<Item[]>([]);
   const [allocations, setAllocations] = useState<ItemAllocation[]>([]);
-  const [loading, setLoading] = useState(!session);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   // Guard: prevent syncSessionTotals from overwriting DB with default state
   // until loadSessionData has restored real values from DB at least once.
   const dbLoadedRef = useRef(false);
 
-  // Additional Charges state (initialized from cache if available, else fallback)
-  const [taxPercent, setTaxPercent] = useState<number>(() => {
-    try {
-      const cached = sessionStorage.getItem(`splitbill_cache_sess_${sessionId}`);
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        if (parsed.tax_percent !== undefined && parsed.tax_percent !== null) {
-          return Number(parsed.tax_percent);
-        }
-      }
-    } catch {}
-    return 5;
-  });
-  const [serviceChargeRupees, setServiceChargeRupees] = useState<number>(() => {
-    try {
-      const cached = sessionStorage.getItem(`splitbill_cache_sess_${sessionId}`);
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        if (parsed.service_charge !== undefined && parsed.service_charge !== null) {
-          return Number(parsed.service_charge) / 100;
-        }
-      }
-    } catch {}
-    return 0;
-  });
-  const [discountRupees, setDiscountRupees] = useState<number>(() => {
-    try {
-      const cached = sessionStorage.getItem(`splitbill_cache_sess_${sessionId}`);
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        if (parsed.discount !== undefined && parsed.discount !== null) {
-          return Number(parsed.discount) / 100;
-        }
-      }
-    } catch {}
-    return 0;
-  });
+  // Additional Charges state (restored from database)
+  const [taxPercent, setTaxPercent] = useState<number>(5);
+  const [serviceChargeRupees, setServiceChargeRupees] = useState<number>(0);
+  const [discountRupees, setDiscountRupees] = useState<number>(0);
 
-  // Host UPI configuration (initialized from cache if available, else fallback)
-  const [hostUpiId, setHostUpiId] = useState<string>(() => {
-    try {
-      const cached = sessionStorage.getItem(`splitbill_cache_sess_${sessionId}`);
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        if (parsed.host_upi_id) {
-          return parsed.host_upi_id;
-        }
-      }
-    } catch {}
-    return 'host@upi';
-  });
+  // Host UPI configuration (restored from database)
+  const [hostUpiId, setHostUpiId] = useState<string>('host@upi');
 
   // Modal states
   const [isAddItemOpen, setIsAddItemOpen] = useState(false);
@@ -200,24 +147,25 @@ export default function SessionWorkspace() {
   const [editingSplitItem, setEditingSplitItem] = useState<Item | null>(null);
   const [editingPortions, setEditingPortions] = useState<{ [participantId: string]: number }>({});
 
-  // Super-fast parallel query execution
+  // Super-fast parallel query execution (runs strictly on sessionId change, no infinite loops)
   const loadSessionData = useCallback(async () => {
     if (!sessionId) return;
+    dbLoadedRef.current = false;
     try {
-      if (!session) setLoading(true);
+      setLoading(true);
       setError(null);
 
       // Execute queries in parallel for ultra-fast performance
-      const [sessRes, partRes, itemsRes] = await Promise.all([
+      const [sessRes, partRes, itemsRes, userRes] = await Promise.all([
         supabase.from('sessions').select('*, groups(name)').eq('id', sessionId).single(),
         supabase.from('session_participants').select('*, group_members(id, name, phone)').eq('session_id', sessionId),
-        supabase.from('items').select('*').eq('session_id', sessionId).order('created_at', { ascending: true })
+        supabase.from('items').select('*').eq('session_id', sessionId).order('created_at', { ascending: true }),
+        supabase.auth.getUser(),
       ]);
 
       if (sessRes.error) throw sessRes.error;
       const sessData = sessRes.data;
       setSession(sessData);
-      sessionStorage.setItem(`splitbill_cache_sess_${sessionId}`, JSON.stringify(sessData));
 
       // Restore all financial settings & host UPI directly from database
       if (sessData.tax_percent !== undefined && sessData.tax_percent !== null) {
@@ -229,9 +177,19 @@ export default function SessionWorkspace() {
       if (sessData.discount !== undefined && sessData.discount !== null) {
         setDiscountRupees(Number(sessData.discount) / 100);
       }
-      if (sessData.host_upi_id) {
-        setHostUpiId(sessData.host_upi_id);
+
+      let resolvedUpi = sessData.host_upi_id || 'host@upi';
+      if ((!sessData.host_upi_id || sessData.host_upi_id === 'host@upi') && userRes.data?.user) {
+        const { data: profile } = await supabase
+          .from('profiles')
+          .select('upi_id')
+          .eq('id', userRes.data.user.id)
+          .single();
+        if (profile?.upi_id) {
+          resolvedUpi = profile.upi_id;
+        }
       }
+      setHostUpiId(resolvedUpi);
       dbLoadedRef.current = true;
 
       if (partRes.error) throw partRes.error;
@@ -257,13 +215,11 @@ export default function SessionWorkspace() {
       }
     } catch (err: any) {
       console.error(err);
-      if (!session) {
-        setError(err.message || 'Failed to load session');
-      }
+      setError(err.message || 'Failed to load session');
     } finally {
       setLoading(false);
     }
-  }, [sessionId, session]);
+  }, [sessionId]);
 
   useEffect(() => {
     loadSessionData();
@@ -407,84 +363,68 @@ export default function SessionWorkspace() {
     return breakdown;
   }, [participants, items, allocationsByItem, calculatedSubtotal, calculatedTaxTotal, calculatedServiceCharge, calculatedDiscount]);
 
-  // Sync totals and financial configuration strictly to DB
-  const syncSessionTotals = useCallback(async () => {
-    if (!sessionId || !dbLoadedRef.current) return;
-    try {
-      await supabase
-        .from('sessions')
-        .update({
-          subtotal: calculatedSubtotal,
-          tax_total: calculatedTaxTotal,
-          tax_percent: taxPercent,
-          service_charge: calculatedServiceCharge,
-          discount: calculatedDiscount,
-          grand_total: calculatedGrandTotal,
-          host_upi_id: hostUpiId,
-        })
-        .eq('id', sessionId);
-    } catch (e) {
-      console.warn('Could not sync session totals to DB', e);
-    }
-  }, [sessionId, calculatedSubtotal, calculatedTaxTotal, taxPercent, calculatedServiceCharge, calculatedDiscount, calculatedGrandTotal, hostUpiId]);
-
+  // Debounced sync of totals & financial settings strictly to DB
   useEffect(() => {
-    if (session && dbLoadedRef.current) {
-      syncSessionTotals();
-    }
-  }, [syncSessionTotals, session]);
+    if (!sessionId || !session || !dbLoadedRef.current) return;
 
-  // Direct DB update handlers for real-time persistence
-  const handleUpdateHostUpi = async (val: string) => {
+    const timer = setTimeout(async () => {
+      try {
+        const cleanUpi = hostUpiId.trim() || 'host@upi';
+        await supabase
+          .from('sessions')
+          .update({
+            subtotal: calculatedSubtotal,
+            tax_total: calculatedTaxTotal,
+            tax_percent: taxPercent,
+            service_charge: calculatedServiceCharge,
+            discount: calculatedDiscount,
+            grand_total: calculatedGrandTotal,
+            host_upi_id: cleanUpi,
+          })
+          .eq('id', sessionId);
+
+        if (cleanUpi && cleanUpi !== 'host@upi' && session.host_id) {
+          await supabase
+            .from('profiles')
+            .update({ upi_id: cleanUpi })
+            .eq('id', session.host_id);
+        }
+      } catch (e) {
+        console.warn('Could not sync session totals to DB', e);
+      }
+    }, 350);
+
+    return () => clearTimeout(timer);
+  }, [
+    sessionId,
+    session,
+    calculatedSubtotal,
+    calculatedTaxTotal,
+    taxPercent,
+    calculatedServiceCharge,
+    calculatedDiscount,
+    calculatedGrandTotal,
+    hostUpiId,
+  ]);
+
+  // Input change handlers with sanitization
+  const handleUpdateHostUpi = (val: string) => {
     setHostUpiId(val);
-    if (!sessionId) return;
-    try {
-      await supabase
-        .from('sessions')
-        .update({ host_upi_id: val.trim() })
-        .eq('id', sessionId);
-    } catch (e) {
-      console.warn('Failed to update host UPI in DB', e);
-    }
   };
 
-  const handleTaxPercentChange = async (val: number) => {
-    setTaxPercent(val);
-    if (!sessionId) return;
-    try {
-      await supabase
-        .from('sessions')
-        .update({ tax_percent: val })
-        .eq('id', sessionId);
-    } catch (e) {
-      console.warn('Failed to update tax_percent in DB', e);
-    }
+  const handleTaxPercentChange = (val: number) => {
+    const safeVal = Number.isNaN(val) ? 0 : Math.min(100, Math.max(0, val));
+    setTaxPercent(safeVal);
   };
 
-  const handleServiceChargeChange = async (val: number) => {
-    setServiceChargeRupees(val);
-    if (!sessionId) return;
-    try {
-      await supabase
-        .from('sessions')
-        .update({ service_charge: toPaise(val) })
-        .eq('id', sessionId);
-    } catch (e) {
-      console.warn('Failed to update service_charge in DB', e);
-    }
+  const handleServiceChargeChange = (val: number) => {
+    const safeVal = Number.isNaN(val) ? 0 : Math.max(0, val);
+    setServiceChargeRupees(safeVal);
   };
 
-  const handleDiscountChange = async (val: number) => {
-    setDiscountRupees(val);
-    if (!sessionId) return;
-    try {
-      await supabase
-        .from('sessions')
-        .update({ discount: toPaise(val) })
-        .eq('id', sessionId);
-    } catch (e) {
-      console.warn('Failed to update discount in DB', e);
-    }
+  const handleDiscountChange = (val: number) => {
+    const safeVal = Number.isNaN(val) ? 0 : Math.max(0, val);
+    setDiscountRupees(safeVal);
   };
 
   // Generate personalized WhatsApp message for a diner
@@ -597,6 +537,10 @@ export default function SessionWorkspace() {
 
   // Open Add Item modal with smart defaults
   const handleOpenAddItem = () => {
+    if (participants.length === 0) {
+      alert('Please add at least 1 member to this group before adding dishes.');
+      return;
+    }
     setNewItemName('');
     setNewItemPrice('');
     setNewItemQty(1);
@@ -609,10 +553,7 @@ export default function SessionWorkspace() {
       initialPortions[p.id] = 1;
     });
     setDinerPortions(initialPortions);
-
-    if (participants.length > 0) {
-      setSoloParticipantId(participants[0].id);
-    }
+    setSoloParticipantId(participants[0].id);
     setIsAddItemOpen(true);
   };
 
@@ -620,12 +561,57 @@ export default function SessionWorkspace() {
   const handleAddItem = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newItemName.trim() || !newItemPrice || !sessionId) return;
+    if (participants.length === 0) {
+      alert('At least 1 diner must be in the session before adding items.');
+      return;
+    }
+
+    const safeQty = Math.max(1, newItemQty);
+    const unitPricePaise = toPaise(newItemPrice);
+    if (unitPricePaise <= 0) {
+      alert('Please enter a valid price greater than 0.');
+      return;
+    }
+    const totalPricePaise = unitPricePaise * safeQty;
+
+    // Validate allocations BEFORE creating item
+    let pendingAllocations: {
+      participant_id: string;
+      quantity: number;
+      split_type: string;
+      allocated_amount: number;
+    }[] = [];
+
+    if (splitMode === 'SOLO') {
+      if (!soloParticipantId) {
+        alert('Please select who had this dish.');
+        return;
+      }
+      pendingAllocations = [
+        {
+          participant_id: soloParticipantId,
+          quantity: safeQty,
+          split_type: 'SOLO',
+          allocated_amount: totalPricePaise,
+        },
+      ];
+    } else {
+      const activeEntries = Object.entries(dinerPortions).filter((entry) => entry[1] > 0);
+      if (activeEntries.length === 0) {
+        alert('Please select at least 1 diner who consumed this dish.');
+        return;
+      }
+      const totalAssignedPortions = activeEntries.reduce((sum, entry) => sum + entry[1], 0);
+      pendingAllocations = activeEntries.map(([pId, qty]) => ({
+        participant_id: pId,
+        quantity: qty,
+        split_type: splitMode === 'PORTIONS' ? 'PORTION' : 'EQUAL',
+        allocated_amount: Math.round((totalPricePaise * qty) / Math.max(1, totalAssignedPortions)),
+      }));
+    }
 
     setAddingItem(true);
     try {
-      const unitPricePaise = toPaise(newItemPrice);
-      const totalPricePaise = unitPricePaise * newItemQty;
-
       // 1. Insert item
       const { data: itemData, error: itemErr } = await supabase
         .from('items')
@@ -634,7 +620,7 @@ export default function SessionWorkspace() {
             session_id: sessionId,
             name: newItemName.trim(),
             category: newItemCategory,
-            ordered_quantity: newItemQty,
+            ordered_quantity: safeQty,
             unit_price: unitPricePaise,
             total_price: totalPricePaise,
             price_status: 'PRICED',
@@ -645,45 +631,19 @@ export default function SessionWorkspace() {
 
       if (itemErr) throw itemErr;
 
-      // 2. Prepare allocations based on selected mode
-      let allocRows: any[] = [];
+      // 2. Insert allocations
+      const allocRows = pendingAllocations.map((row) => ({
+        item_id: itemData.id,
+        ...row,
+      }));
 
-      if (splitMode === 'SOLO') {
-        // Entire dish assigned to one diner
-        if (soloParticipantId) {
-          allocRows = [
-            {
-              item_id: itemData.id,
-              participant_id: soloParticipantId,
-              quantity: newItemQty,
-              split_type: 'SOLO',
-              allocated_amount: totalPricePaise,
-            },
-          ];
-        }
-      } else {
-        // Shared or Portions: only diners with portion > 0
-        const activeEntries = Object.entries(dinerPortions).filter(([_, qty]) => qty > 0);
-        const totalAssignedPortions = activeEntries.reduce((sum, [_, qty]) => sum + qty, 0);
+      const { data: allocData, error: allocErr } = await supabase
+        .from('item_allocations')
+        .insert(allocRows)
+        .select();
 
-        allocRows = activeEntries.map(([pId, qty]) => ({
-          item_id: itemData.id,
-          participant_id: pId,
-          quantity: qty,
-          split_type: splitMode === 'PORTIONS' ? 'PORTION' : 'EQUAL',
-          allocated_amount: Math.round((totalPricePaise * qty) / Math.max(1, totalAssignedPortions)),
-        }));
-      }
-
-      if (allocRows.length > 0) {
-        const { data: allocData, error: allocErr } = await supabase
-          .from('item_allocations')
-          .insert(allocRows)
-          .select();
-
-        if (allocErr) throw allocErr;
-        setAllocations((prev) => [...prev, ...(allocData || [])]);
-      }
+      if (allocErr) throw allocErr;
+      setAllocations((prev) => [...prev, ...(allocData || [])]);
 
       setItems((prev) => [...prev, itemData]);
       setIsAddItemOpen(false);
@@ -714,16 +674,20 @@ export default function SessionWorkspace() {
     if (!editingSplitItem) return;
 
     try {
-      const activeEntries = Object.entries(editingPortions).filter(([_, qty]) => qty > 0);
+      const activeEntries = Object.entries(editingPortions).filter((entry) => entry[1] > 0);
       if (activeEntries.length === 0) {
         alert('At least one diner must be assigned to this dish.');
         return;
       }
 
       // Delete old allocations for this item
-      await supabase.from('item_allocations').delete().eq('item_id', editingSplitItem.id);
+      const { error: delErr } = await supabase
+        .from('item_allocations')
+        .delete()
+        .eq('item_id', editingSplitItem.id);
+      if (delErr) throw delErr;
 
-      const totalPortions = activeEntries.reduce((sum, [_, q]) => sum + q, 0);
+      const totalPortions = activeEntries.reduce((sum, entry) => sum + entry[1], 0);
       const newRows = activeEntries.map(([pId, qty]) => ({
         item_id: editingSplitItem.id,
         participant_id: pId,
@@ -750,6 +714,7 @@ export default function SessionWorkspace() {
 
   // Quick toggle diner in/out of an item from the main screen
   const handleToggleItemParticipant = async (itemId: string, participantId: string) => {
+    const item = items.find((i) => i.id === itemId);
     const itemAllocs = allocationsByItem.get(itemId) || [];
     const existing = itemAllocs.find((a) => a.participant_id === participantId);
 
@@ -759,9 +724,27 @@ export default function SessionWorkspace() {
           alert('At least one person must remain assigned to this item.');
           return;
         }
-        await supabase.from('item_allocations').delete().eq('id', existing.id);
+        const { error: delErr } = await supabase.from('item_allocations').delete().eq('id', existing.id);
+        if (delErr) throw delErr;
+
+        const remaining = itemAllocs.filter((a) => a.id !== existing.id);
+        const totalQty = remaining.reduce((sum, a) => sum + (a.quantity || 1), 0);
+        if (item && totalQty > 0) {
+          await Promise.all(
+            remaining.map((a) =>
+              supabase
+                .from('item_allocations')
+                .update({ allocated_amount: Math.round((item.total_price * (a.quantity || 1)) / totalQty) })
+                .eq('id', a.id)
+            )
+          );
+        }
+
         setAllocations((prev) => prev.filter((a) => a.id !== existing.id));
       } else {
+        const totalQty = itemAllocs.reduce((sum, a) => sum + (a.quantity || 1), 0) + 1;
+        const shareAmount = item ? Math.round(item.total_price / totalQty) : 0;
+
         const { data, error } = await supabase
           .from('item_allocations')
           .insert([
@@ -770,13 +753,25 @@ export default function SessionWorkspace() {
               participant_id: participantId,
               split_type: 'EQUAL',
               quantity: 1,
-              allocated_amount: 0,
+              allocated_amount: shareAmount,
             },
           ])
           .select()
           .single();
 
         if (error) throw error;
+
+        if (item && itemAllocs.length > 0) {
+          await Promise.all(
+            itemAllocs.map((a) =>
+              supabase
+                .from('item_allocations')
+                .update({ allocated_amount: Math.round((item.total_price * (a.quantity || 1)) / totalQty) })
+                .eq('id', a.id)
+            )
+          );
+        }
+
         if (data) {
           setAllocations((prev) => [...prev, data]);
         }
@@ -819,7 +814,7 @@ export default function SessionWorkspace() {
       if (sessionId) {
         const owes = participantBreakdown.get(participant.id)?.totalOwed || 0;
         if (newStatus === 'PAID') {
-          await supabase
+          const { error: payErr } = await supabase
             .from('payments')
             .upsert({
               session_id: sessionId,
@@ -829,12 +824,14 @@ export default function SessionWorkspace() {
               status: 'SUCCESS',
               paid_at: new Date().toISOString(),
             }, { onConflict: 'session_id,participant_id' });
+          if (payErr) throw payErr;
         } else {
-          await supabase
+          const { error: payErr } = await supabase
             .from('payments')
             .update({ status: 'CANCELLED' })
             .eq('session_id', sessionId)
             .eq('participant_id', participant.id);
+          if (payErr) throw payErr;
         }
       }
 
@@ -1012,8 +1009,22 @@ export default function SessionWorkspace() {
             <span className="text-[11px] text-text-secondary">Tap any diner to view UPI QR or WhatsApp</span>
           </div>
 
-          <div className="flex gap-3 overflow-x-auto pb-2 pt-1 scrollbar-none">
-            {participants.map((p) => {
+          {participants.length === 0 ? (
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 rounded-2xl bg-warning/10 border border-warning/30 p-4 text-xs">
+              <div className="flex items-center gap-2 text-warning font-semibold">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span>No members added to this bill session yet. Add members to the group first before splitting dishes.</span>
+              </div>
+              <Link
+                to={`/groups/${session.group_id}/members`}
+                className="rounded-xl bg-primary px-4 py-2 font-bold text-white shadow-neu-sm hover:bg-primary-hover shrink-0"
+              >
+                Add Members →
+              </Link>
+            </div>
+          ) : (
+            <div className="flex gap-3 overflow-x-auto pb-2 pt-1 scrollbar-none">
+              {participants.map((p) => {
               const owes = participantBreakdown.get(p.id)?.totalOwed || 0;
               const isPaid = p.status === 'PAID';
 
@@ -1065,7 +1076,8 @@ export default function SessionWorkspace() {
                 </div>
               );
             })}
-          </div>
+            </div>
+          )}
         </div>
 
         {/* Main Grid: Items Section + Summary & Settlement */}
@@ -1697,7 +1709,7 @@ export default function SessionWorkspace() {
                       type="number"
                       min="1"
                       value={newItemQty}
-                      onChange={(e) => setNewItemQty(parseInt(e.target.value) || 1)}
+                      onChange={(e) => setNewItemQty(Math.max(1, parseInt(e.target.value, 10) || 1))}
                       className="rounded-2xl border-none bg-card p-3.5 text-sm shadow-neu-inner outline-none"
                     />
                   </div>

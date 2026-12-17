@@ -8,12 +8,14 @@ export default function Signup() {
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const navigate = useNavigate();
 
   const handleSignup = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setError(null);
+    setInfoMessage(null);
 
     const { error: signUpError, data } = await supabase.auth.signUp({
       email,
@@ -31,10 +33,11 @@ export default function Signup() {
       return;
     }
 
-    if (data?.user) {
-      // In a real app with triggers, the profiles table would be updated automatically
-      // We'll rely on the RLS or an edge function, but for now we navigate away
+    if (data?.session) {
       navigate('/dashboard');
+    } else if (data?.user) {
+      setInfoMessage('Account created! Please check your email to verify your account, then sign in.');
+      setLoading(false);
     }
   };
 
@@ -83,6 +86,7 @@ export default function Signup() {
           </div>
 
           {error && <div className="text-sm text-danger text-center font-medium">{error}</div>}
+          {infoMessage && <div className="text-sm text-success text-center font-medium">{infoMessage}</div>}
 
           <button
             type="submit"
